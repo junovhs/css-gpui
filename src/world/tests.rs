@@ -37,16 +37,20 @@ fn object<'a>(artifact: &'a WorldArtifact, id: &str) -> &'a WorldObject {
 #[test]
 fn objects_keep_identity_geometry_hierarchy_and_paint_order() {
     let (artifact, _) = compile();
+    assert_eq!(artifact.schema_version, 2);
     let ids: Vec<_> = artifact
         .objects
         .iter()
         .map(|o| o.id.as_deref().unwrap())
         .collect();
-    assert_eq!(ids, ["world", "ground", "ledge", "mobile", "flag", "sun"]);
+    // #ledge has z-index: 2, so it paints after the z-index: auto siblings.
+    assert_eq!(ids, ["world", "ground", "mobile", "flag", "sun", "ledge"]);
     assert_eq!(artifact.artboard, [640.0, 360.0]);
     let ledge = object(&artifact, "ledge");
     assert_eq!(ledge.border_box.origin, [220.0, 220.0]);
     assert_eq!(ledge.border_box.size, [120.0, 18.0]);
+    assert_eq!(ledge.z_index, Some(2));
+    assert_eq!(ledge.technique, PaintTechnique::DirectSprite);
     assert_eq!(
         ledge.paint,
         ObjectPaint::Solid {
@@ -54,7 +58,7 @@ fn objects_keep_identity_geometry_hierarchy_and_paint_order() {
         }
     );
     let flag = object(&artifact, "flag");
-    assert_eq!(flag.parent, Some(3));
+    assert_eq!(flag.parent, Some(2));
     assert_eq!(flag.local_offset, [10.0, 5.0]);
     assert_eq!(flag.border_box.origin, [430.0, 125.0]);
 }
@@ -98,12 +102,13 @@ fn unsupported_declarations_are_reported_at_their_source() {
         .find(|loss| loss.property.as_deref() == Some("filter"))
         .unwrap();
     assert_eq!(filter.source.line, 7);
-    let z = artifact
-        .losses
-        .iter()
-        .find(|loss| loss.property.as_deref() == Some("z-index") && loss.source.file == "<html>")
-        .unwrap();
-    assert!(z.message.contains("document order"));
+    assert!(
+        !artifact
+            .losses
+            .iter()
+            .any(|loss| loss.property.as_deref() == Some("z-index")),
+        "z-index: 2 is carried in v2"
+    );
 }
 
 #[test]
@@ -131,4 +136,274 @@ fn duplicate_ids_and_missing_roots_are_errors() {
         compile_world(&graph, "nope", [10.0, 10.0]),
         Err(WorldError::MissingRoot(_))
     ));
+}
+
+#[test]
+fn relative_world_root_with_explicit_size_compiles() {
+    let html = r#"<main id="world"><div id="box"></div></main>"#;
+    let css = r#"
+        #world { position: relative; width: 320px; height: 180px; }
+        #box { position: absolute; left: 20px; top: 10px; width: 40px; height: 30px; background: #123456; }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, _) = compile_world(&graph, "world", [320.0, 180.0]).unwrap();
+    assert_eq!(artifact.artboard, [320.0, 180.0]);
+    assert_eq!(object(&artifact, "box").border_box.origin, [20.0, 10.0]);
+}
+
+#[test]
+fn radial_circle_and_px_repeating_gradient_and_rgba_background_compile() {
+    let html = r#"<main id="world"><div id="orb"></div><div id="plank"></div><div id="tint"></div></main>"#;
+    let css = r#"
+        #world { position: absolute; left: 0; top: 0; width: 200px; height: 200px; }
+        #orb { position: absolute; left: 0; top: 0; width: 64px; height: 64px;
+               background: radial-gradient(circle at 30% 20%, #fff0c0, #ef83aa); }
+        #plank { position: absolute; left: 0; top: 80px; width: 100px; height: 20px;
+                 background: repeating-linear-gradient(90deg, #b97f50 0 38px, #825233 38px 40px); }
+        #tint { position: absolute; left: 0; top: 120px; width: 40px; height: 40px;
+                background-color: rgba(255, 128, 0, 0.5); }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, textures) = compile_world(&graph, "world", [200.0, 200.0]).unwrap();
+    assert!(artifact.losses.is_empty(), "{:?}", artifact.losses);
+    assert!(matches!(object(&artifact, "orb").paint, ObjectPaint::Raster { .. }));
+    let ObjectPaint::Raster { texture, .. } = object(&artifact, "plank").paint else {
+        panic!("expected raster for repeating plank");
+    };
+    let tex = &textures[texture];
+    // At x=10 (inside 0..38px), lighter plank #b97f50; at x=39 (inside 38..40px), darker seam #825233.
+    assert!(tex.rgba[10][0] > tex.rgba[39][0], "{:?} vs {:?}", tex.rgba[10], tex.rgba[39]);
+    assert_eq!(
+        object(&artifact, "tint").paint,
+        ObjectPaint::Solid { rgba: [255, 128, 0, 128] }
+    );
+}
+
+#[test]
+fn percentage_and_per_corner_border_radius_clip_corners() {
+    let html = r#"<main id="world"><div id="pill"></div><div id="asym"></div></main>"#;
+    let css = r#"
+        #world { position: absolute; left: 0; top: 0; width: 200px; height: 200px; }
+        #pill { position: absolute; left: 0; top: 0; width: 64px; height: 64px;
+                background: #ff0000; border-radius: 50%; }
+        #asym { position: absolute; left: 80px; top: 0; width: 60px; height: 40px;
+                background: #00ff00; border-radius: 20px 0 20px 0; }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, textures) = compile_world(&graph, "world", [200.0, 200.0]).unwrap();
+    assert!(artifact.losses.is_empty(), "{:?}", artifact.losses);
+    let ObjectPaint::Raster { texture: pill_tex, .. } = object(&artifact, "pill").paint else {
+        panic!("50% border-radius should rasterize");
+    };
+    assert_eq!(textures[pill_tex].rgba[0][3], 0, "top-left corner of 50% circle must be transparent");
+    let ObjectPaint::Raster { texture: asym_tex, .. } = object(&artifact, "asym").paint else {
+        panic!("per-corner border-radius should rasterize");
+    };
+    // Top-left (0, 0) is rounded (alpha 0), top-right (59, 0) is sharp (alpha 255).
+    assert_eq!(textures[asym_tex].rgba[0][3], 0);
+    assert_eq!(textures[asym_tex].rgba[59][3], 255);
+}
+
+#[test]
+fn z_index_orders_elements_within_and_across_stacking_contexts() {
+    let html = r#"<main id="world">
+        <div id="front"></div>
+        <div id="unstacked-parent"><div id="lifted-child"></div></div>
+        <div id="mid-a"></div>
+        <div id="mid-b"></div>
+        <div id="stacked-parent"><div id="trapped-child"></div></div>
+        <div id="back"></div>
+    </main>"#;
+    let css = r#"
+        #world { position: absolute; left: 0; top: 0; width: 200px; height: 200px; }
+        #front { position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #111; z-index: 10; }
+        #unstacked-parent { position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #222; }
+        #lifted-child { position: absolute; left: 0; top: 0; width: 20px; height: 20px; background: #333; z-index: 5; }
+        #mid-a { position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #444; z-index: 2; }
+        #mid-b { position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #555; z-index: 2; }
+        #stacked-parent { position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #666; z-index: 1; }
+        #trapped-child { position: absolute; left: 0; top: 0; width: 20px; height: 20px; background: #777; z-index: 99; }
+        #back { position: absolute; left: 0; top: 0; width: 40px; height: 40px; background: #888; z-index: -1; }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, _) = compile_world(&graph, "world", [200.0, 200.0]).unwrap();
+    assert!(artifact.losses.is_empty(), "{:?}", artifact.losses);
+    let ids: Vec<_> = artifact.objects.iter().map(|o| o.id.as_deref().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "world",
+            "back",
+            "unstacked-parent",
+            "stacked-parent",
+            "trapped-child",
+            "mid-a",
+            "mid-b",
+            "lifted-child",
+            "front"
+        ]
+    );
+}
+
+#[test]
+fn skew_3d_filter_and_blend_modes_report_losses_at_css_spans() {
+    let html = r#"<main id="world">
+        <div id="a"></div>
+        <div id="b"></div>
+        <div id="c"></div>
+        <div id="d"></div>
+        <div id="e"></div>
+    </main>"#;
+    let css = concat!(
+        "#world { position: absolute; left: 0; top: 0; width: 200px; height: 200px; }\n",
+        "#a { position: absolute; left: 0; top: 0; width: 40px; height: 40px; filter: blur(3px); }\n",
+        "#b { position: absolute; left: 0; top: 0; width: 40px; height: 40px; mix-blend-mode: multiply; }\n",
+        "#c { position: absolute; left: 0; top: 0; width: 40px; height: 40px; transform: skew(15deg); }\n",
+        "#d { position: absolute; left: 0; top: 0; width: 40px; height: 40px; transform: rotateX(30deg); }\n",
+        "#e { position: absolute; left: 0; top: 0; width: 40px; height: 40px; transform: scaleZ(2); }\n",
+    );
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, _) = compile_world(&graph, "world", [200.0, 200.0]).unwrap();
+    let has = |prop: &str, line: usize| {
+        artifact.losses.iter().any(|l| {
+            l.property.as_deref() == Some(prop) && l.source.file == "<css>" && l.source.line == line
+        })
+    };
+    assert!(has("filter", 2), "{:?}", artifact.losses);
+    assert!(has("mix-blend-mode", 3), "{:?}", artifact.losses);
+    assert!(has("transform", 4), "{:?}", artifact.losses);
+    assert!(has("transform", 5), "{:?}", artifact.losses);
+    assert!(has("transform", 6), "{:?}", artifact.losses);
+}
+
+#[test]
+fn asset_confinement_images_and_technique_recording() {
+    assert_eq!(
+        confine_asset_path("./assets/props/crab.png", "assets").unwrap(),
+        "assets/props/crab.png"
+    );
+    assert!(confine_asset_path("../secret.png", "assets").is_err());
+    assert!(confine_asset_path("assets/../secret.png", "assets").is_err());
+    assert!(confine_asset_path("/etc/passwd", "assets").is_err());
+    assert!(confine_asset_path("https://example.com/a.png", "assets").is_err());
+    assert!(confine_asset_path("other/a.png", "assets").is_err());
+
+    struct StubLoader;
+    impl WorldAssetLoader for StubLoader {
+        fn load_image(&mut self, path: &str) -> Result<WorldImageData, String> {
+            match path {
+                "assets/crab.png" => Ok(WorldImageData {
+                    width: 2,
+                    height: 2,
+                    rgba: vec![
+                        [255, 0, 0, 255],
+                        [0, 255, 0, 128],
+                        [0, 0, 255, 255],
+                        [0, 0, 0, 0],
+                    ],
+                    sha256: "deadbeef".into(),
+                }),
+                other => Err(format!("missing {other}")),
+            }
+        }
+    }
+
+    let html = r#"<main id="world">
+        <img id="crab" src="assets/crab.png">
+        <img id="crab-rounded" src="assets/crab.png">
+        <div id="bg-sprite"></div>
+        <div id="bg-layered"></div>
+        <img id="escaped" src="../secret.png">
+    </main>"#;
+    let css = r#"
+        #world { position: absolute; left: 0; top: 0; width: 200px; height: 200px; }
+        #crab { position: absolute; left: 10px; top: 10px; }
+        #crab-rounded { position: absolute; left: 20px; top: 10px; width: 16px; height: 16px; border-radius: 8px; }
+        #bg-sprite { position: absolute; left: 50px; top: 10px; width: 20px; height: 20px;
+                     background: url("assets/crab.png") 0 0 / 100% 100% no-repeat; }
+        #bg-layered { position: absolute; left: 80px; top: 10px; width: 20px; height: 20px;
+                      background: url("assets/crab.png") center / contain no-repeat, linear-gradient(#112233, #445566); }
+        #escaped { position: absolute; left: 0; top: 0; width: 10px; height: 10px; }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let mut loader = StubLoader;
+    let (artifact, textures) =
+        compile_world_with_assets(&graph, "world", [200.0, 200.0], "assets", &mut loader).unwrap();
+
+    // Escaped image produces a loss at its HTML span and is not loaded.
+    assert_eq!(artifact.losses.len(), 1, "{:?}", artifact.losses);
+    assert_eq!(artifact.losses[0].property.as_deref(), Some("src"));
+    assert_eq!(artifact.assets.len(), 1);
+    assert_eq!(artifact.assets[0].sha256, "deadbeef");
+
+    let crab = object(&artifact, "crab");
+    assert_eq!(crab.border_box.size, [2.0, 2.0]); // intrinsic img dimensions
+    assert_eq!(crab.technique, PaintTechnique::DirectSprite);
+    assert_eq!(crab.paint, ObjectPaint::Sprite { asset: 0 });
+
+    let bg_sprite = object(&artifact, "bg-sprite");
+    assert_eq!(bg_sprite.technique, PaintTechnique::DirectSprite);
+    assert_eq!(bg_sprite.paint, ObjectPaint::Sprite { asset: 0 });
+
+    let crab_rounded = object(&artifact, "crab-rounded");
+    assert_eq!(crab_rounded.technique, PaintTechnique::DeclarationRaster);
+    assert!(matches!(crab_rounded.paint, ObjectPaint::Raster { .. }));
+
+    let bg_layered = object(&artifact, "bg-layered");
+    assert_eq!(bg_layered.technique, PaintTechnique::DeclarationRaster);
+    let ObjectPaint::Raster { texture } = bg_layered.paint else {
+        panic!();
+    };
+    assert_eq!(textures[texture].width, 20);
+    assert_eq!(textures[texture].height, 20);
+}
+
+#[test]
+fn matrix_2d_and_layered_background_size_position_repeat_compile() {
+    struct TileLoader;
+    impl WorldAssetLoader for TileLoader {
+        fn load_image(&mut self, path: &str) -> Result<WorldImageData, String> {
+            assert_eq!(path, "assets/dot.png");
+            Ok(WorldImageData {
+                width: 2,
+                height: 2,
+                rgba: vec![
+                    [255, 0, 0, 255],
+                    [255, 0, 0, 255],
+                    [255, 0, 0, 255],
+                    [0, 0, 0, 0],
+                ],
+                sha256: "abc".into(),
+            })
+        }
+    }
+
+    let html = r#"<main id="world"><div id="mat"></div><div id="tiled"></div></main>"#;
+    let css = r#"
+        #world { position: relative; width: 100px; height: 100px; }
+        #mat { position: absolute; left: 10px; top: 10px; width: 20px; height: 10px;
+               transform-origin: 0 0; transform: matrix(0, 1, -1, 0, 5, 6); }
+        #tiled { position: absolute; left: 0; top: 0; width: 20px; height: 20px;
+                 background-image: url("assets/dot.png"); background-size: 4px 4px;
+                 background-position: 2px 2px; background-repeat: no-repeat; }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let mut loader = TileLoader;
+    let (artifact, textures) =
+        compile_world_with_assets(&graph, "world", [100.0, 100.0], "assets", &mut loader).unwrap();
+    assert!(artifact.losses.is_empty(), "{:?}", artifact.losses);
+    assert_eq!(
+        object(&artifact, "mat").transform,
+        [0.0, 1.0, -1.0, 0.0, 5.0, 6.0]
+    );
+    let tiled = object(&artifact, "tiled");
+    assert_eq!(tiled.technique, PaintTechnique::DeclarationRaster);
+    let ObjectPaint::Raster { texture } = tiled.paint else {
+        panic!();
+    };
+    let tex = &textures[texture];
+    // Outside [2..6, 2..6] is transparent; inside [2..4, 2..4] is red.
+    assert_eq!(tex.rgba[0][3], 0);
+    assert_eq!(tex.rgba[2 * 20 + 2], [255, 0, 0, 255]);
+    assert_eq!(tex.rgba[10 * 20 + 10][3], 0);
 }

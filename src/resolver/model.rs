@@ -88,6 +88,8 @@ pub struct ComputedStyle {
     pub paint_placement: BTreeMap<String, String>,
     /// Cascaded CSS values consumed by the bounded 3D compiler projection.
     pub projection_properties: BTreeMap<String, String>,
+    /// Winning `(rule_id, declaration_index)` for each cascaded property.
+    pub(crate) declaration_origins: BTreeMap<String, (usize, usize)>,
     /// Cascaded projection properties of generated pseudo-elements.
     pub decoration_projection_properties: BTreeMap<String, BTreeMap<String, String>>,
     pub used_box_style: UsedBoxStyle,
@@ -151,6 +153,7 @@ impl Default for ComputedStyle {
             paint_effects: BTreeMap::new(),
             paint_placement: BTreeMap::new(),
             projection_properties: BTreeMap::new(),
+            declaration_origins: BTreeMap::new(),
             decoration_projection_properties: BTreeMap::new(),
             used_box_style: UsedBoxStyle::default(),
             decoration_box_styles: BTreeMap::new(),

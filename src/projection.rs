@@ -177,16 +177,14 @@ pub(crate) fn local_affine_2d(
     let origin = css
         .get("transform-origin")
         .map_or("50% 50%", String::as_str);
-    let parsed_origin = parse_origin(origin, size, lengths, true)
+    let parsed_origin = parse_origin(origin, size, lengths, false)
         .ok_or_else(|| ("transform-origin", origin.to_owned()))?;
     let Matrix(m) = transform_matrix(transform, size, lengths)
         .ok_or_else(|| ("transform", transform.to_owned()))?
         .around(parsed_origin);
     let planar = m[0][2] == 0.0
         && m[1][2] == 0.0
-        && m[2][0] == 0.0
-        && m[2][1] == 0.0
-        && m[2][3] == 0.0
+        && m[2] == [0.0, 0.0, 1.0, 0.0]
         && m[3] == [0.0, 0.0, 0.0, 1.0];
     if !planar {
         return Err(("transform", transform.to_owned()));
@@ -455,6 +453,12 @@ fn transform_function(
         ("scaley", [a]) => Matrix::scale([1.0, number(a)?, 1.0]),
         ("scalez", [a]) => Matrix::scale([1.0, 1.0, number(a)?]),
         ("scale3d", [a, b, c]) => Matrix::scale([number(a)?, number(b)?, number(c)?]),
+        ("matrix", [a, b, c, d, e, f]) => Matrix([
+            [number(a)?, number(c)?, 0.0, number(e)?],
+            [number(b)?, number(d)?, 0.0, number(f)?],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ]),
         _ => return None,
     })
 }

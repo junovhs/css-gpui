@@ -133,6 +133,101 @@ impl<'a> UsedBoxLayout<'a> {
         Ok(self.absolute_box(id, sized, area, empty)?.border)
     }
 
+    /// Solve the world root's border box, supporting `position: absolute` as
+    /// well as `position: relative` or `static` with explicit dimensions.
+    pub(crate) fn root_border_box(
+        &mut self,
+        id: usize,
+    ) -> Result<Option<BorderBox>, BoxLayoutError> {
+        let node = self.node(id)?;
+        let position = node.style.used_box_style.value("position", "static");
+        if position == "absolute" {
+            return self.border_box(id, None);
+        }
+        if !matches!(position, "relative" | "static") {
+            return Err(invalid(id, format!("unsupported world root position: {position}")));
+        }
+        if self.hidden(id) {
+            self.boxes.insert(id, None);
+            return Ok(None);
+        }
+        let style = &node.style.used_box_style;
+        if style.value("display", "block") == "contents" {
+            return Err(invalid(id, "display: contents is outside the bounded box layout"));
+        }
+        let area = BorderBox {
+            origin: [0.0, 0.0],
+            size: self.viewport,
+        };
+        let sized = self.style_box(id, style, area, false)?;
+        let [Some(width), Some(height)] = sized.dimensions else {
+            return Err(invalid(id, "non-absolute world root requires explicit width and height"));
+        };
+        let offset = if position == "relative" {
+            sized.relative_offset()
+        } else {
+            [0.0, 0.0]
+        };
+        let margin_left = sized.margins[3].unwrap_or(0.0);
+        let margin_top = sized.margins[0].unwrap_or(0.0);
+        let used = sized.with_border(BorderBox {
+            origin: [margin_left + offset[0], margin_top + offset[1]],
+            size: [width, height],
+        });
+        self.boxes.insert(id, Some(used));
+        Ok(Some(used.border))
+    }
+
+    /// Solve an absolutely positioned replaced element (such as `<img>`) using
+    /// its intrinsic size when CSS `width` or `height` is `auto`.
+    pub(crate) fn replaced_absolute_border_box(
+        &mut self,
+        id: usize,
+        intrinsic: [f64; 2],
+    ) -> Result<Option<BorderBox>, BoxLayoutError> {
+        if let Some(used) = self.boxes.get(&id) {
+            return Ok(used.map(|u| u.border));
+        }
+        let node = self.node(id)?;
+        if self.hidden(id) {
+            self.boxes.insert(id, None);
+            return Ok(None);
+        }
+        let style = &node.style.used_box_style;
+        style.require(id, "position", "static", &["absolute"])?;
+        let container = self.containing_block(node.node.parent_id)?;
+        let mut sized = self.style_box(id, style, container, false)?;
+        let total_pad = [
+            sized.padding[3] + sized.padding[1],
+            sized.padding[0] + sized.padding[2],
+        ];
+        let border_sizing = style.value("box-sizing", "content-box") == "border-box";
+        let stretch_x = sized.offsets[3].is_some() && sized.offsets[1].is_some();
+        let stretch_y = sized.offsets[0].is_some() && sized.offsets[2].is_some();
+        let to_border = |content: f64, pad: f64| if border_sizing { content } else { content + pad };
+        let to_content = |border: f64, pad: f64| if border_sizing { border } else { (border - pad).max(0.0) };
+        match sized.dimensions {
+            [None, None] if !stretch_x && !stretch_y => {
+                sized.dimensions = [
+                    Some(intrinsic[0] + total_pad[0]),
+                    Some(intrinsic[1] + total_pad[1]),
+                ];
+            }
+            [Some(w), None] if !stretch_y && intrinsic[0] > 0.0 => {
+                let cw = to_content(w, total_pad[0]);
+                sized.dimensions[1] = Some(to_border(cw * intrinsic[1] / intrinsic[0], total_pad[1]));
+            }
+            [None, Some(h)] if !stretch_x && intrinsic[1] > 0.0 => {
+                let ch = to_content(h, total_pad[1]);
+                sized.dimensions[0] = Some(to_border(ch * intrinsic[0] / intrinsic[1], total_pad[0]));
+            }
+            _ => {}
+        }
+        let used = self.absolute_box(id, sized, container, false)?;
+        self.boxes.insert(id, Some(used));
+        Ok(Some(used.border))
+    }
+
     fn node(&self, id: usize) -> Result<&'a ResolvedNode, BoxLayoutError> {
         self.nodes
             .get(&id)

@@ -110,12 +110,27 @@ pub(super) fn apply_with_lengths(
     if property == "animation" {
         style.projection_properties.remove("animation-name");
     }
+    if property == "border-radius" {
+        for corner in [
+            "border-top-left-radius",
+            "border-top-right-radius",
+            "border-bottom-right-radius",
+            "border-bottom-left-radius",
+        ] {
+            style.projection_properties.remove(corner);
+        }
+    }
     if matches!(
         property,
         "margin"
             | "backface-visibility"
             | "color"
             | "background-color"
+            | "border-radius"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius"
             | "overflow"
             | "overflow-x"
             | "overflow-y"
@@ -399,6 +414,13 @@ pub fn parse_color(value: &str) -> Option<String> {
         let [r, g, b, a] = crate::paint::solid_mix(value)?;
         return Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
     }
+    if let Some(args) = value
+        .strip_prefix("rgb(")
+        .or_else(|| value.strip_prefix("rgba("))
+        .and_then(|value| value.strip_suffix(')'))
+    {
+        return parse_rgb_color(args);
+    }
     let args = value
         .strip_prefix("hsl(")
         .or_else(|| value.strip_prefix("hsla("))?
@@ -453,6 +475,45 @@ pub fn parse_color(value: &str) -> Option<String> {
         write!(&mut hex, "{:02x}", (alpha * 255.0).round() as u8).unwrap();
     }
     Some(hex)
+}
+
+fn parse_rgb_color(args: &str) -> Option<String> {
+    let parts: Vec<_> = if args.contains(',') {
+        if args.contains('/') {
+            return None;
+        }
+        args.split(',').map(str::trim).collect()
+    } else {
+        args.split(|ch: char| ch.is_ascii_whitespace() || ch == '/')
+            .filter(|part| !part.is_empty())
+            .collect()
+    };
+    let channel = |value: &str, maximum: f32| -> Option<u8> {
+        let ratio = if let Some(percent) = value.strip_suffix('%') {
+            percent.parse::<f32>().ok()? / 100.0
+        } else {
+            value.parse::<f32>().ok()? / maximum
+        };
+        ratio
+            .is_finite()
+            .then(|| (ratio.clamp(0.0, 1.0) * 255.0).round() as u8)
+    };
+    let [r, g, b, alpha] = match parts.as_slice() {
+        [r, g, b] => [*r, *g, *b, "1"],
+        [r, g, b, alpha] => [*r, *g, *b, *alpha],
+        _ => return None,
+    };
+    let (r, g, b, a) = (
+        channel(r, 255.0)?,
+        channel(g, 255.0)?,
+        channel(b, 255.0)?,
+        channel(alpha, 1.0)?,
+    );
+    if a < 255 {
+        Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"))
+    } else {
+        Some(format!("#{r:02x}{g:02x}{b:02x}"))
+    }
 }
 
 // ---------------------------------------------------------------------------

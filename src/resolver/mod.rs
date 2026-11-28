@@ -620,6 +620,18 @@ fn cascade(
             value = inset::track(&mut style, property, value, lengths, origin);
         }
         if let Some(value) = value {
+            if property == "background" {
+                style
+                    .declaration_origins
+                    .retain(|key, _| !key.starts_with("background"));
+            } else if property == "border-radius" {
+                style
+                    .declaration_origins
+                    .retain(|key, _| !key.starts_with("border-") || !key.ends_with("-radius"));
+            }
+            style
+                .declaration_origins
+                .insert(property.to_owned(), origin);
             apply_with_lengths(&mut style, property, value, lengths);
         }
     }
