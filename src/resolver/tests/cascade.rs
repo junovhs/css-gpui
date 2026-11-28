@@ -244,3 +244,32 @@ fn parse_solid_hsl_preserves_opacity() {
     );
     assert_eq!(parse_color("transparent").as_deref(), Some("#00000000"));
 }
+
+#[test]
+fn registered_numbers_reset_on_descendants_and_pseudo_elements() {
+    let graph = crate::SceneSourceGraph::from_strings(
+        "registered-number",
+        r#"<div class="active"><span></span></div>"#,
+        r#"
+        @property --amount { syntax: "<number>"; initial-value: .2; inherits: false; }
+        .active { --amount: .6; }
+        .active, span, .active::after {
+            background: linear-gradient(hsl(20 50% 40% / var(--amount)));
+        }
+        .active::after { content: ""; }
+        "#,
+    )
+    .unwrap();
+    let scene = super::super::resolve_scene(&graph).unwrap();
+    let style = |name| {
+        &scene
+            .nodes
+            .iter()
+            .find(|node| node.node.name.as_deref() == Some(name))
+            .unwrap()
+            .style
+    };
+    assert!(style("div").paint_effects["background"].contains("/ .6"));
+    assert!(style("span").paint_effects["background"].contains("/ .2"));
+    assert!(style("div").decorations[0].effects["background"].contains("/ .2"));
+}

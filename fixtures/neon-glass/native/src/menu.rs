@@ -1,24 +1,26 @@
 mod footer;
 mod palette;
+mod rows;
 
 use std::{
     borrow::Cow,
     error::Error,
     sync::{Arc, LazyLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use css_gpui::paint::{Background, Rect, rounded_coverage};
+use css_gpui::{paint::Rect, transition::sample_cubic_bezier};
 use gpui::{
-    App, AssetSource, Context, MouseButton, Pixels, Point, Render, RenderImage, SharedString,
-    Window, canvas, div, prelude::*, px,
+    App, AssetSource, Context, MouseButton, MouseExitEvent, Pixels, Point, Render, RenderImage,
+    SharedString, Window, canvas, div, prelude::*, px,
 };
-use image::{Rgba, RgbaImage};
+use image::Rgba;
 use serde_json::Value;
 
 use crate::effects::{GlassComposer, PreparedBackdrop, gpu_texture};
 use footer::{Drag, Footer, FooterFocus};
 use palette::Palette;
+use rows::{Motion, Paints, Style};
 
 mod wide {
     pub(super) mod stage {
@@ -100,7 +102,7 @@ struct Config {
     rows: Vec<Row>,
     fade: u64,
     hide: u64,
-    easing: [f32; 4],
+    easing: [f64; 4],
     initial_selection: Option<usize>,
 }
 
@@ -209,7 +211,8 @@ pub struct MenuView {
     drag: Option<Drag>,
     stage: Option<Stage>,
     glass: Option<Glass>,
-    hover_texture: Option<(usize, Arc<RenderImage>)>,
+    row_motions: Vec<Motion>,
+    row_clock: Option<Instant>,
     shift: f32,
     dimensions: (u32, u32),
     origin: (f32, f32),
@@ -226,7 +229,7 @@ pub struct MenuView {
 impl MenuView {
     pub fn new(shift: f32) -> Result<Self, Box<dyn Error>> {
         let hues = std::array::from_fn(|index| CONFIGS[0].footer.ranges[index].value);
-        let (scene, accents, hover) = palette::resolve(hues);
+        let (scene, accents, row_styles) = palette::resolve(hues);
         let composer = GlassComposer::from_images(scene, |url| {
             let bytes = if url.ends_with("/abstract-light.jpg") {
                 BACKDROP
@@ -237,11 +240,15 @@ impl MenuView {
             };
             Ok(image::load_from_memory(bytes)?.into_rgba8())
         })?;
+        let selected = CONFIGS[0].initial_selection;
+        let row_motions = (0..row_styles[0].len())
+            .map(|index| Motion::settled(selected == Some(index)))
+            .collect();
         Ok(Self {
             initial_palette: Arc::new(Palette {
                 composer,
                 accents,
-                hover,
+                rows: rasterize_rows(&row_styles),
             }),
             initial_hues: hues,
             pending_palette: false,
@@ -252,7 +259,8 @@ impl MenuView {
             drag: None,
             stage: None,
             glass: None,
-            hover_texture: None,
+            row_motions,
+            row_clock: None,
             shift,
             dimensions: (1100, 760),
             origin: (0.0, 0.0),
@@ -262,7 +270,7 @@ impl MenuView {
             accepts_input: true,
             opacity: 1.0,
             hovered: None,
-            selected: CONFIGS[0].initial_selection,
+            selected,
             generation: 0,
         })
     }
@@ -343,6 +351,38 @@ impl MenuView {
         );
     }
 
+    fn row_time(&self, cx: &App) -> Duration {
+        self.row_clock.map_or(Duration::ZERO, |started| {
+            cx.background_executor().now() - started
+        })
+    }
+
+    fn set_rows(
+        &mut self,
+        hovered: Option<usize>,
+        selected: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.hovered, self.selected) == (hovered, selected) {
+            return;
+        }
+        self.row_clock
+            .get_or_insert_with(|| cx.background_executor().now());
+        let now = self.row_time(cx);
+        self.hovered = hovered;
+        self.selected = selected;
+        let palette = self
+            .stage
+            .as_ref()
+            .map_or(&self.initial_palette, |stage| &stage.palette);
+        let paints = &palette.rows[usize::from(self.narrow())];
+        for (index, (motion, paint)) in self.row_motions.iter_mut().zip(paints).enumerate() {
+            let active = hovered == Some(index) || selected == Some(index);
+            motion.retarget(active, paint.timings[usize::from(active)], now);
+        }
+        cx.notify();
+    }
+
     fn animate(&mut self, open: bool, cx: &mut Context<Self>) {
         self.accepts_input = open;
         self.visible = true;
@@ -376,9 +416,11 @@ impl MenuView {
                             return false;
                         }
                         let progress = (elapsed as f32 / fade.max(1) as f32).min(1.0);
-                        view.opacity = start + (target - start) * ease(progress, easing);
+                        view.opacity = start
+                            + (target - start)
+                                * sample_cubic_bezier(progress.into(), easing) as f32;
                         if !open && elapsed >= RESET_MS {
-                            view.selected = None;
+                            view.set_rows(view.hovered, None, cx);
                         }
                         if !open && elapsed == end {
                             view.visible = false;
@@ -411,9 +453,6 @@ impl MenuView {
                 self.place(x, y);
             }
             self.initialized = true;
-            if let Some((_, previous)) = self.hover_texture.take() {
-                window.drop_image(previous).ok();
-            }
         }
         if let Some((stage, glass)) = self.completed_palette.take() {
             if stage.dimensions == dimensions {
@@ -447,41 +486,26 @@ impl MenuView {
                 window.drop_image(previous.texture).ok();
             }
         }
-
-        let highlight = self.hovered.or(self.selected);
-        if self.hover_texture.as_ref().map(|(index, _)| *index) != highlight {
-            if let Some((_, previous)) = self.hover_texture.take() {
-                window.drop_image(previous).ok();
-            }
-            if let Some(index) = highlight {
-                let row = &self.config().rows[index];
-                let hover = &self.stage.as_ref().unwrap().palette.hover[index];
-                let width = row.bounds[2].round() as u32;
-                let height = row.bounds[3].round() as u32;
-                let radius = hover.border_radius.unwrap_or(0.0);
-                let paint =
-                    Background::new(hover, |_| None, (0.0, 0.0)).expect("compile row hover fill");
-                let image = RgbaImage::from_fn(width, height, |x, y| {
-                    let x = x as f32 + 0.5;
-                    let y = y as f32 + 0.5;
-                    let mut pixel = paint.sample(x, y, width as f32, height as f32);
-                    pixel[3] *= rounded_coverage(x, y, width as f32, height as f32, radius);
-                    Rgba(pixel.map(|channel| (channel * 255.0).round() as u8))
-                });
-                self.hover_texture = Some((index, gpu_texture(image)));
-            }
-        }
     }
 
     fn replace_stage(&mut self, stage: Stage, window: &mut Window) {
+        let palette = Arc::clone(&stage.palette);
         if let Some(previous) = self.stage.replace(stage) {
             window.drop_image(previous.texture).ok();
+            if !Arc::ptr_eq(&previous.palette, &palette) {
+                for texture in previous
+                    .palette
+                    .rows
+                    .iter()
+                    .flatten()
+                    .flat_map(Paints::textures)
+                {
+                    window.drop_image(texture).ok();
+                }
+            }
         }
         if let Some(previous) = self.glass.take() {
             window.drop_image(previous.texture).ok();
-        }
-        if let Some((_, previous)) = self.hover_texture.take() {
-            window.drop_image(previous).ok();
         }
     }
 
@@ -502,7 +526,7 @@ impl MenuView {
             let palette = if hues == initial_hues {
                 initial
             } else {
-                let (scene, accents, hover) = palette::resolve(hues);
+                let (scene, accents, styles) = palette::resolve(hues);
                 let composer = initial
                     .composer
                     .with_scene(scene)
@@ -510,7 +534,7 @@ impl MenuView {
                 Arc::new(Palette {
                     composer,
                     accents,
-                    hover,
+                    rows: rasterize_rows(&styles),
                 })
             };
             let stage = Stage::prepare(dimensions, hues, palette, shift);
@@ -559,21 +583,36 @@ impl Render for MenuView {
                     .size_full()
                     .opacity(self.opacity),
             );
-            if let Some((index, highlight)) = &self.hover_texture {
-                let [x, y, width, height] = self.config().rows[*index].bounds;
-                root = root.child(
-                    texture(Arc::clone(highlight))
-                        .left(px(x + self.origin.0))
-                        .top(px(y + self.origin.1))
-                        .w(px(width))
-                        .h(px(height))
-                        .opacity(self.opacity),
-                );
+            let now = self.row_time(cx);
+            let config_index = usize::from(self.narrow());
+            let paints = &self.stage.as_ref().unwrap().palette.rows[config_index];
+            let mut foreground = Vec::with_capacity(paints.len());
+            let mut running = false;
+            for (index, (paint, motion)) in paints.iter().zip(&self.row_motions).enumerate() {
+                let ([color, fill, edge], animating) = motion.sample(now);
+                running |= animating;
+                foreground.push(paint.foreground(color));
+                let [x, y, width, height] = self.config().rows[index].bounds;
+                for (image, opacity) in paint.layers(fill, edge) {
+                    root = root.child(
+                        texture(image)
+                            .left(px(x + self.origin.0))
+                            .top(px(y + self.origin.1))
+                            .w(px(width))
+                            .h(px(height))
+                            .opacity(self.opacity * opacity),
+                    );
+                }
+            }
+            if running {
+                window.request_animation_frame();
             }
             let menu = if self.narrow() {
-                narrow::overlay::render_scene(action).into_any_element()
+                let colors = std::array::from_fn(|i| foreground[i]);
+                narrow::overlay::render_scene(action, colors).into_any_element()
             } else {
-                wide::overlay::render_scene(action).into_any_element()
+                let colors = std::array::from_fn(|i| foreground[i]);
+                wide::overlay::render_scene(action, colors).into_any_element()
             };
             root = root.child(
                 div()
@@ -596,7 +635,24 @@ impl Render for MenuView {
                 }
             })
         });
-        root.on_key_down(|event, window, cx| {
+        let entity = cx.weak_entity();
+        root.child(
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, _| {
+                    window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+                        if phase.bubble() {
+                            let _ = entity.update(cx, |view, cx| {
+                                view.set_rows(None, view.selected, cx);
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0(),
+        )
+        .on_key_down(|event, window, cx| {
             if footer::move_focus(&event.keystroke, window) {
                 cx.stop_propagation();
                 window.refresh();
@@ -608,7 +664,7 @@ impl Render for MenuView {
                 if !view.inside(event.position) {
                     view.positioned_by_click = true;
                     view.place(event.position.x.into(), event.position.y.into());
-                    view.hovered = None;
+                    view.set_rows(None, view.selected, cx);
                     view.animate(true, cx);
                 }
             }),
@@ -617,10 +673,10 @@ impl Render for MenuView {
             MouseButton::Left,
             cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                 if view.inside(event.position) {
-                    view.selected = view.row_at(event.position);
-                    cx.notify();
+                    let row = view.row_at(event.position);
+                    view.set_rows(row, row, cx);
                 } else if view.accepts_input {
-                    view.hovered = None;
+                    view.set_rows(None, view.selected, cx);
                     view.animate(false, cx);
                 }
                 if !view.inside(event.position) {
@@ -638,10 +694,7 @@ impl Render for MenuView {
                 cx.notify();
             }
             let row = view.row_at(event.position);
-            if row != view.hovered {
-                view.hovered = row;
-                cx.notify();
-            }
+            view.set_rows(row, view.selected, cx);
         }))
         .on_mouse_up(MouseButton::Left, cx.listener(Self::stop_drag))
         .on_mouse_up_out(MouseButton::Left, cx.listener(Self::stop_drag))
@@ -655,16 +708,20 @@ impl MenuView {
     }
 }
 
-fn texture(image: Arc<RenderImage>) -> gpui::Canvas<()> {
-    canvas(
-        |_, _, _| (),
-        move |bounds, (), window, _| {
-            window
-                .paint_image(bounds, Default::default(), image, 0, false)
-                .expect("paint scene texture");
-        },
+fn texture(image: Arc<RenderImage>) -> gpui::Div {
+    // GPUI's Canvas uses its style for layout, but only interactive elements
+    // propagate their element opacity to primitives painted by a child.
+    div().absolute().child(
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                window
+                    .paint_image(bounds, Default::default(), image, 0, false)
+                    .expect("paint scene texture");
+            },
+        )
+        .size_full(),
     )
-    .absolute()
 }
 
 fn contains(bounds: [f32; 4], (x, y): (f32, f32)) -> bool {
@@ -672,23 +729,16 @@ fn contains(bounds: [f32; 4], (x, y): (f32, f32)) -> bool {
     (left..left + width).contains(&x) && (top..top + height).contains(&y)
 }
 
-fn ease(progress: f32, [x1, y1, x2, y2]: [f32; 4]) -> f32 {
-    if progress <= 0.0 || progress >= 1.0 {
-        return progress.clamp(0.0, 1.0);
-    }
-    let bezier = |t: f32, p1, p2| {
-        3.0 * (1.0 - t).powi(2) * t * p1 + 3.0 * (1.0 - t) * t * t * p2 + t.powi(3)
-    };
-    let (mut lo, mut hi) = (0.0, 1.0);
-    for _ in 0..14 {
-        let mid = (lo + hi) * 0.5;
-        if bezier(mid, x1, x2) < progress {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    bezier((lo + hi) * 0.5, y1, y2)
+fn rasterize_rows(styles: &[Vec<[Style; 2]>; 2]) -> [Vec<Paints>; 2] {
+    std::array::from_fn(|index| {
+        let config = &CONFIGS[index];
+        assert_eq!(styles[index].len(), config.rows.len());
+        styles[index]
+            .iter()
+            .zip(&config.rows)
+            .map(|(style, row)| Paints::new(style, row.bounds))
+            .collect()
+    })
 }
 
 #[cfg(test)]
@@ -946,16 +996,40 @@ mod tests {
             cx.read(|app| {
                 let menu = view.read(app);
                 assert_eq!(menu.hovered, Some(1));
-                let (index, texture) = menu.hover_texture.as_ref().expect("hover color layer");
-                assert_eq!(*index, 1);
-                assert!(
-                    texture
-                        .as_bytes(0)
-                        .unwrap()
-                        .chunks_exact(4)
-                        .any(|pixel| pixel[3] > 0)
-                );
+                let paint =
+                    &menu.stage.as_ref().unwrap().palette.rows[usize::from(menu.narrow())][1];
+                assert!(paint.layers(1.0, 0.0).next().is_some());
             });
+            advance(cx, 48);
+            let (before_switch, next_row) = cx.read(|app| {
+                let menu = view.read(app);
+                let (weights, running) = menu.row_motions[1].sample(menu.row_time(app));
+                assert!(running);
+                assert!(weights.into_iter().all(|value| value > 0.0 && value < 1.0));
+                (weights, menu.config().rows[2].id.as_str())
+            });
+            let next = cx.debug_bounds(next_row).expect("generated Messages row");
+            let next_center = point(
+                next.origin.x + next.size.width / 2.0,
+                next.origin.y + next.size.height / 2.0,
+            );
+            cx.simulate_mouse_move(next_center, None, Modifiers::default());
+            cx.read(|app| {
+                let menu = view.read(app);
+                let ([color, fill, edge], _) = menu.row_motions[1].sample(menu.row_time(app));
+                assert_eq!([color, fill], before_switch[..2]);
+                assert_eq!(edge, 0.0);
+            });
+            advance(cx, 32);
+            cx.read(|app| {
+                let menu = view.read(app);
+                let now = menu.row_time(app);
+                let ([_, outgoing, _], _) = menu.row_motions[1].sample(now);
+                let ([_, incoming, _], _) = menu.row_motions[2].sample(now);
+                assert!(outgoing > 0.0 && outgoing < before_switch[1]);
+                assert!(incoming > 0.0 && incoming < 1.0);
+            });
+            cx.simulate_mouse_move(row_center, None, Modifiers::default());
 
             cx.simulate_mouse_down(row_center, MouseButton::Right, Modifiers::default());
             cx.read(|app| assert_eq!(view.read(app).origin, native_origin));

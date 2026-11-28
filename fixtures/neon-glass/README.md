@@ -26,6 +26,8 @@ Build writes the stage and overlay Rust for both viewport sizes under `target/ne
 
 Right-click outside the menu to move or open it, move over a row to highlight it, and left-click outside to close it. Click or drag either footer slider, or use Tab and the arrow, Home and End keys. Randomize changes both hues. The host feeds hue values into the CSS resolver and repaints the backdrop, glass, glow and row fills. Each launch starts at the authored defaults of 255 and 222. Hue changes last for the current run.
 
+The row fill, label and monochrome icon follow the Pen’s hover transitions. At the original settings, a row enters in 100 ms with `ease-out` and leaves in 300 ms with `ease-in`. The row you left can fade while the next row brightens, and a reversal starts from the paint already on screen. The masked `::after` edge animates on entry and clears immediately on exit because its resting rule has no transition. Edit the `#menu li` transition shorthand and its hover rule in `source.html`, then rebuild to try a different timing.
+
 ## Run the standalone menu on Windows
 
 From the repository root with Rust 1.95.0 and Node.js 24, prepare the verified build assets and run the demo. Pass `-- 90` to start with the shifted backdrop.

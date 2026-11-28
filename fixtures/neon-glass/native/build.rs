@@ -187,7 +187,7 @@ const VIEWPORT: (f32, f32) = ({width}.0, {height}.0);
         );
         fs::write(output.join(format!("viewport-{width}.rs")), rust).unwrap();
         if live {
-            build_live(&output, width, height, &scene, &graph, &geometry, menu);
+            build_live(&output, width, &scene, &graph, &geometry, menu);
         }
     }
 }
@@ -210,7 +210,6 @@ fn attr<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a str> {
 fn build_live(
     output: &std::path::Path,
     width: u64,
-    height: u64,
     scene: &SceneIr,
     graph: &SceneSourceGraph,
     case: &Value,
@@ -267,7 +266,6 @@ fn build_live(
     }
 
     let mut row_ids = Vec::new();
-    let mut hover_colors = Vec::new();
     let rows: Vec<_> = graph
         .html_nodes
         .iter()
@@ -282,36 +280,7 @@ fn build_live(
         })
     });
     for row in rows {
-        let mut hovered = graph.clone();
-        for rule in &mut hovered.css_rules {
-            for selector in &mut rule.selectors {
-                *selector = selector.replace(":hover", ".neon-native-hover");
-            }
-        }
-        let attributes = &mut hovered.html_nodes[row.id].attributes;
-        if let Some((_, classes)) = attributes.iter_mut().find(|(name, _)| name == "class") {
-            classes.push_str(" neon-native-hover");
-        } else {
-            attributes.push(("class".to_owned(), "neon-native-hover".to_owned()));
-        }
-        let resolved =
-            resolver::resolve_scene_at_viewport(&hovered, width as f32, height as f32).unwrap();
-        let hovered = extractor::extract_ir(&layout::compute_layout(&resolved), &hovered).unwrap();
-        let hovered = hovered
-            .nodes
-            .iter()
-            .find(|node| node.source.dom_path == row.dom_path)
-            .unwrap();
-        let id = scene
-            .nodes
-            .iter()
-            .find(|node| node.source.dom_path == row.dom_path)
-            .unwrap()
-            .id
-            .clone();
-        let color = hovered.typography.as_ref().unwrap().color.clone();
-        hover_colors.push((id.clone(), color));
-        row_ids.push(id);
+        row_ids.push(find_ir(scene, row).id.clone());
     }
 
     let target = GpuiTarget;
@@ -410,7 +379,7 @@ fn build_live(
     fs::write(
         output.join(format!("overlay-{width}.rs")),
         target
-            .emit_with_hover_colors(&overlay, &hover_colors)
+            .emit_with_foreground_slots(&overlay, &row_ids)
             .artifact,
     )
     .unwrap();

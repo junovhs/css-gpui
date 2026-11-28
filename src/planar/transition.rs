@@ -5,7 +5,10 @@ use std::{
 
 use serde::Serialize;
 
-use crate::resolver::{ResolvedScene, values::value_parts};
+use crate::{
+    resolver::ResolvedScene,
+    transition::{Timing, finite},
+};
 
 /// Sampled local CSS transforms, keyed by source node ID.
 #[derive(Default, Serialize)]
@@ -67,10 +70,13 @@ impl Transition {
                 // Avoid presenting an invented path through unsupported motion.
                 return None;
             }
-            let Some(timing) = after.get("transition").and_then(|raw| Timing::parse(raw)) else {
+            let Some(timing) = after
+                .get("transition")
+                .and_then(|raw| Timing::for_property(raw, "transform"))
+            else {
                 continue;
             };
-            if timing.end() <= 0.0 {
+            if timing.end_seconds() <= 0.0 {
                 continue;
             }
             let transform = Transform::between(initial, target)?;
@@ -82,7 +88,7 @@ impl Transition {
         }
         let duration = tracks
             .iter()
-            .map(|track| track.timing.end())
+            .map(|track| track.timing.end_seconds())
             .reduce(f64::max)?;
         Some(Self {
             tracks,
@@ -100,7 +106,7 @@ impl Transition {
             self.tracks
                 .iter()
                 .map(|track| {
-                    let resolved = track.transform.sample(track.timing.sample(seconds));
+                    let resolved = track.transform.sample(track.timing.progress(seconds));
                     (track.id, resolved)
                 })
                 .collect(),
@@ -112,106 +118,6 @@ struct Track {
     id: usize,
     transform: Transform,
     timing: Timing,
-}
-
-struct Timing {
-    duration: f64,
-    delay: f64,
-    easing: [f64; 4],
-}
-
-impl Timing {
-    fn parse(item: &str) -> Option<Self> {
-        if crate::paint::layers(item).count() != 1 {
-            return None;
-        }
-        let mut property = None;
-        let mut times = Vec::with_capacity(2);
-        let mut easing = None;
-        for part in value_parts(item) {
-            if let Some(time) = seconds(part) {
-                times.push(time);
-            } else if let Some(value) = easing_curve(part) {
-                if easing.replace(value).is_some() {
-                    return None;
-                }
-            } else if property.replace(part).is_some() {
-                return None;
-            }
-        }
-        if !matches!(property, None | Some("all" | "transform")) {
-            return None;
-        }
-        let (&duration, delay) = times.split_first()?;
-        if delay.len() > 1 || duration <= 0.0 {
-            return None;
-        }
-        Some(Self {
-            duration,
-            delay: delay.first().copied().unwrap_or(0.0),
-            easing: easing.unwrap_or([0.25, 0.1, 0.25, 1.0]),
-        })
-    }
-
-    fn end(&self) -> f64 {
-        self.delay + self.duration
-    }
-
-    fn sample(&self, seconds: f64) -> f64 {
-        let progress = ((seconds - self.delay) / self.duration).clamp(0.0, 1.0);
-        if matches!(progress, 0.0 | 1.0) {
-            return progress;
-        }
-        let [x1, y1, x2, y2] = self.easing;
-        let cubic = |t: f64, p1, p2| {
-            let remaining = 1.0 - t;
-            3.0 * remaining * remaining * t * p1 + 3.0 * remaining * t * t * p2 + t * t * t
-        };
-        let (mut lower, mut upper) = (0.0, 1.0);
-        for _ in 0..24 {
-            let t = (lower + upper) * 0.5;
-            if cubic(t, x1, x2) < progress {
-                lower = t;
-            } else {
-                upper = t;
-            }
-        }
-        cubic((lower + upper) * 0.5, y1, y2)
-    }
-}
-
-fn seconds(value: &str) -> Option<f64> {
-    if let Some(ms) = value.strip_suffix("ms") {
-        return finite(ms).map(|value| value / 1000.0);
-    }
-    finite(value.strip_suffix('s')?)
-}
-
-fn finite(value: &str) -> Option<f64> {
-    value.parse::<f64>().ok().filter(|n| n.is_finite())
-}
-
-fn easing_curve(value: &str) -> Option<[f64; 4]> {
-    Some(match value {
-        "linear" => [0.0, 0.0, 1.0, 1.0],
-        "ease" => [0.25, 0.1, 0.25, 1.0],
-        "ease-in" => [0.42, 0.0, 1.0, 1.0],
-        "ease-out" => [0.0, 0.0, 0.58, 1.0],
-        "ease-in-out" => [0.42, 0.0, 0.58, 1.0],
-        _ => {
-            let args = value.strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
-            let values: [f64; 4] = args
-                .split(',')
-                .map(|arg| finite(arg.trim()))
-                .collect::<Option<Vec<_>>>()?
-                .try_into()
-                .ok()?;
-            if !(0.0..=1.0).contains(&values[0]) || !(0.0..=1.0).contains(&values[2]) {
-                return None;
-            }
-            values
-        }
-    })
 }
 
 struct Transform {

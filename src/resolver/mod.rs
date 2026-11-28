@@ -30,7 +30,7 @@ use interaction::{
 use rule_index::RuleIndex;
 use selector::{CheckedSnapshot, Specificity};
 use std::collections::{BTreeMap, BTreeSet};
-use values::{LengthContext, Variables, cascade_variables, substitute_variables};
+use values::{LengthContext, NumberProperties, Variables, cascade_variables, substitute_variables};
 
 /// A single HTML element node paired with its fully resolved style.
 #[derive(Debug, Clone)]
@@ -195,6 +195,7 @@ fn resolve(
     let n = graph.html_nodes.len();
     let mut styles: Vec<Option<(ComputedStyle, Variables)>> = (0..n).map(|_| None).collect();
     let initial_variables = Variables::new();
+    let registered = NumberProperties::from_graph(graph);
     let mut root_font_size = 16.0;
 
     let radios = RadioMarkup::with_checkboxes(
@@ -271,8 +272,14 @@ fn resolve(
         let inherited = parent.map_or(&initial_variables, |(_, variables)| variables);
         let matches = rules.matches(node, &graph.html_nodes, snapshot);
         let radio = radios.radios.contains_key(&node.id);
-        let (mut style, variables) =
-            cascade(matches.clone(), inherited, lengths, radio, |_, _, _| true);
+        let (mut style, variables) = cascade(
+            matches.clone(),
+            inherited,
+            &registered,
+            lengths,
+            radio,
+            |_, _, _| true,
+        );
         if node.name.as_deref() == Some("button") && style.font_weight.is_none() {
             style.font_weight = Some(400);
         }
@@ -316,7 +323,10 @@ fn resolve(
                         .iter()
                         .map(|source| (source.specificity, &graph.css_rules[source.id], None)),
                 );
-                let (checked, _) = cascade(active, inherited, lengths, radio, |_, _, _| true);
+                let (checked, _) =
+                    cascade(active, inherited, &registered, lengths, radio, |_, _, _| {
+                        true
+                    });
                 if let Some(color) = paint_difference(&style, &checked).background_color {
                     style.radio_background = Some((sources[0].radio, color));
                 }
@@ -365,6 +375,7 @@ fn resolve(
                     let (mut current, _) = cascade(
                         matches,
                         inherited,
+                        &registered,
                         lengths,
                         radio,
                         |source, property, value| {
@@ -407,6 +418,7 @@ fn resolve(
             let (thumb, _) = cascade(
                 range_thumb_rules.matches(node, &graph.html_nodes, snapshot),
                 &variables,
+                &registered,
                 LengthContext {
                     em: style.font_size.unwrap_or(lengths.em),
                     ..lengths
@@ -427,6 +439,7 @@ fn resolve(
             let (decoration, _) = cascade(
                 matches,
                 &variables,
+                &registered,
                 LengthContext {
                     em: style.font_size.unwrap_or(lengths.em),
                     ..lengths
@@ -520,6 +533,7 @@ fn resting_backgrounds<'a>(
 fn cascade(
     mut matches: Vec<MatchedRule<'_>>,
     inherited: &Variables,
+    registered: &NumberProperties,
     mut lengths: LengthContext,
     radio: bool,
     mut validate_state_value: impl FnMut(StateDeclaration, &str, Option<&str>) -> bool,
@@ -553,7 +567,7 @@ fn cascade(
         .filter(|(name, _, _, _, _)| name.starts_with("--"))
         .map(|(name, value, _, _, _)| (*name, *value))
         .collect();
-    let variables = cascade_variables(inherited, &custom);
+    let variables = cascade_variables(inherited, &custom, registered);
     let declarations: Vec<_> = declarations
         .into_iter()
         .filter(|(name, _, _, _, _)| !name.starts_with("--"))

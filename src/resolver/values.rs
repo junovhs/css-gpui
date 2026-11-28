@@ -2,16 +2,68 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) type Variables = BTreeMap<String, String>;
 
-pub(super) fn cascade_variables(inherited: &Variables, local: &BTreeMap<&str, &str>) -> Variables {
+/// The resolver currently supports literal numbers registered by `@property`.
+#[derive(Default)]
+pub(super) struct NumberProperties(BTreeMap<String, (bool, String)>);
+
+impl NumberProperties {
+    pub(super) fn from_graph(graph: &crate::SceneSourceGraph) -> Self {
+        let mut properties = BTreeMap::new();
+        for rule in &graph.css_rules {
+            let Some(name) = rule
+                .selectors
+                .first()
+                .and_then(|value| value.strip_prefix("@property "))
+            else {
+                continue;
+            };
+            let name = name.trim();
+            let descriptor = |property: &str| {
+                rule.declarations
+                    .iter()
+                    .rev()
+                    .find(|decl| decl.property == property)
+                    .map(|decl| decl.value.as_str())
+            };
+            let inherits = match descriptor("inherits") {
+                Some("true") => true,
+                Some("false") => false,
+                _ => continue,
+            };
+            if name.starts_with("--")
+                && matches!(descriptor("syntax"), Some(r#""<number>""# | "'<number>'"))
+                && let Some(initial) = descriptor("initial-value").filter(|value| number(value))
+            {
+                properties.insert(name.to_owned(), (inherits, initial.to_owned()));
+            }
+        }
+        Self(properties)
+    }
+}
+
+fn number(value: &str) -> bool {
+    value.trim().parse::<f64>().is_ok_and(f64::is_finite)
+}
+
+pub(super) fn cascade_variables(
+    inherited: &Variables,
+    local: &BTreeMap<&str, &str>,
+    registered: &NumberProperties,
+) -> Variables {
     let mut result = inherited.clone();
+    for (name, (inherits, initial)) in &registered.0 {
+        if !inherits || !result.contains_key(name) {
+            result.insert(name.clone(), initial.clone());
+        }
+    }
     for &name in local.keys() {
-        if let Some(value) = compute_variable(
-            name,
+        let value = VariableCascade {
             local,
             inherited,
-            &mut Vec::new(),
-            &mut BTreeSet::new(),
-        ) {
+            registered,
+        }
+        .compute(name, &mut Vec::new(), &mut BTreeSet::new());
+        if let Some(value) = value {
             result.insert(name.to_owned(), value);
         } else {
             result.remove(name);
@@ -20,34 +72,57 @@ pub(super) fn cascade_variables(inherited: &Variables, local: &BTreeMap<&str, &s
     result
 }
 
-fn compute_variable<'a>(
-    name: &'a str,
-    local: &BTreeMap<&'a str, &'a str>,
-    inherited: &Variables,
-    stack: &mut Vec<&'a str>,
-    cycles: &mut BTreeSet<&'a str>,
-) -> Option<String> {
-    match local.get(name).copied() {
-        None | Some("inherit" | "unset") => inherited.get(name).cloned(),
-        Some("initial") => None,
-        Some(value) => {
-            if let Some(index) = stack.iter().position(|entry| *entry == name) {
-                cycles.extend(stack[index..].iter().copied());
-                return None;
-            }
-            stack.push(name);
-            let resolved = substitute_variables(value, &mut |dependency| {
-                if let Some((key, _)) = local.get_key_value(dependency) {
-                    compute_variable(key, local, inherited, stack, cycles)
-                } else {
-                    inherited.get(dependency).cloned()
+struct VariableCascade<'a> {
+    local: &'a BTreeMap<&'a str, &'a str>,
+    inherited: &'a Variables,
+    registered: &'a NumberProperties,
+}
+
+impl<'a> VariableCascade<'a> {
+    fn compute(
+        &self,
+        name: &'a str,
+        stack: &mut Vec<&'a str>,
+        cycles: &mut BTreeSet<&'a str>,
+    ) -> Option<String> {
+        let registration = self.registered.0.get(name);
+        let initial = || registration.map(|(_, value)| value.clone());
+        let inherited = || self.inherited.get(name).cloned().or_else(initial);
+        let unset = || match registration {
+            Some((false, _)) => initial(),
+            _ => inherited(),
+        };
+        match self.local.get(name).copied() {
+            None | Some("unset") => unset(),
+            Some("inherit") => inherited(),
+            Some("initial") => initial(),
+            Some(value) => {
+                if let Some(index) = stack.iter().position(|entry| *entry == name) {
+                    cycles.extend(stack[index..].iter().copied());
+                    return None;
                 }
-            });
-            stack.pop();
-            if cycles.contains(name) {
-                None
-            } else {
-                resolved
+                stack.push(name);
+                let resolved = substitute_variables(value, &mut |dependency| {
+                    if let Some((key, _)) = self.local.get_key_value(dependency) {
+                        return self.compute(key, stack, cycles);
+                    }
+                    match self.registered.0.get(dependency) {
+                        Some((false, initial)) => Some(initial.clone()),
+                        registration => self
+                            .inherited
+                            .get(dependency)
+                            .cloned()
+                            .or_else(|| registration.map(|(_, initial)| initial.clone())),
+                    }
+                });
+                stack.pop();
+                if cycles.contains(name) {
+                    initial()
+                } else if registration.is_some() {
+                    resolved.filter(|value| number(value)).or_else(unset)
+                } else {
+                    resolved
+                }
             }
         }
     }

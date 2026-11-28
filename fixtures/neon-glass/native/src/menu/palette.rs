@@ -1,13 +1,11 @@
 use std::sync::LazyLock;
 
-use css_gpui::{
-    SceneSourceGraph, extractor,
-    ir::{Paint, SceneIr},
-    layout, paint, resolver,
-};
+use css_gpui::{SceneSourceGraph, extractor, ir::SceneIr, layout, paint, resolver};
 use gpui::Rgba;
 
 use crate::effects::GlassComposer;
+
+use super::rows::{Paints, Style};
 
 const PEN: &str = include_str!("../../../source.html");
 const CSS: &str = concat!(
@@ -21,7 +19,7 @@ const CSS: &str = concat!(
 pub(super) struct Palette {
     pub(super) composer: GlassComposer,
     pub(super) accents: [Rgba; 2],
-    pub(super) hover: Vec<Paint>,
+    pub(super) rows: [Vec<Paints>; 2],
 }
 
 struct PaletteSource {
@@ -31,80 +29,131 @@ struct PaletteSource {
     rows: Vec<usize>,
 }
 
-static SOURCE: LazyLock<PaletteSource> = LazyLock::new(|| {
-    let mut graph = SceneSourceGraph::from_strings_at_viewport("neon-glass", PEN, CSS, 1100.0)
-        .expect("parse the pinned Neon Glass source");
-    let override_rule = graph
-        .css_rules
-        .iter()
-        .position(|rule| {
-            rule.selectors == ["body"]
-                && rule
-                    .declarations
-                    .first()
-                    .is_some_and(|decl| decl.property == "--hue1")
-        })
-        .expect("find the body hue overrides");
-    for rule in &mut graph.css_rules {
-        for selector in &mut rule.selectors {
-            *selector = selector.replace(":hover", ".neon-native-hover");
-        }
-    }
-    let mut ranges = Vec::new();
-    let mut rows = Vec::new();
-    for node in &mut graph.html_nodes {
-        if node
-            .attributes
+const VIEWPORTS: [(f32, f32); 2] = [(1100.0, 760.0), (390.0, 844.0)];
+
+static SOURCES: LazyLock<[PaletteSource; 2]> = LazyLock::new(|| {
+    VIEWPORTS.map(|(width, height)| {
+        let mut graph =
+            SceneSourceGraph::from_strings_at_viewport_size("neon-glass", PEN, CSS, width, height)
+                .expect("parse the pinned Neon Glass source");
+        let override_rule = graph
+            .css_rules
             .iter()
-            .any(|(name, value)| name == "type" && value == "range")
-        {
-            ranges.push(node.id);
-        }
-        // Resolve the authored hover effects for every menu row once per palette.
-        if node.name.as_deref() == Some("li") {
-            rows.push(node.id);
-            if let Some((_, classes)) = node.attributes.iter_mut().find(|(key, _)| key == "class") {
-                classes.push_str(" neon-native-hover");
-            } else {
-                node.attributes
-                    .push(("class".to_owned(), "neon-native-hover".to_owned()));
+            .position(|rule| {
+                rule.selectors == ["body"]
+                    && rule
+                        .declarations
+                        .first()
+                        .is_some_and(|decl| decl.property == "--hue1")
+            })
+            .expect("find the body hue overrides");
+        for rule in &mut graph.css_rules {
+            for selector in &mut rule.selectors {
+                *selector = selector.replace(":hover", ".neon-native-hover");
             }
         }
-    }
-    PaletteSource {
-        graph,
-        override_rule,
-        ranges: ranges.try_into().expect("two authored ranges"),
-        rows,
-    }
+        let mut ranges = Vec::new();
+        let mut rows = Vec::new();
+        for node in &mut graph.html_nodes {
+            if node
+                .attributes
+                .iter()
+                .any(|(name, value)| name == "type" && value == "range")
+            {
+                ranges.push(node.id);
+            }
+            if node.name.as_deref() == Some("li") {
+                rows.push(node.id);
+                // The host maintains the initial selection and updates it on click.
+                if let Some((_, classes)) =
+                    node.attributes.iter_mut().find(|(key, _)| key == "class")
+                {
+                    *classes = classes
+                        .split_ascii_whitespace()
+                        .filter(|class| *class != "selected")
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                }
+            }
+        }
+        PaletteSource {
+            graph,
+            override_rule,
+            ranges: ranges.try_into().expect("two authored ranges"),
+            rows,
+        }
+    })
 });
 
-pub(super) fn resolve(hues: [i32; 2]) -> (SceneIr, [Rgba; 2], Vec<Paint>) {
-    let mut graph = SOURCE.graph.clone();
-    let rule = &mut graph.css_rules[SOURCE.override_rule];
+pub(super) fn resolve(hues: [i32; 2]) -> (SceneIr, [Rgba; 2], [Vec<[Style; 2]>; 2]) {
+    let [wide, narrow] =
+        std::array::from_fn(|index| resolve_at(hues, &SOURCES[index], VIEWPORTS[index]));
+    (wide.0, wide.1, [wide.2, narrow.2])
+}
+
+fn resolve_at(
+    hues: [i32; 2],
+    source: &PaletteSource,
+    (width, height): (f32, f32),
+) -> (SceneIr, [Rgba; 2], Vec<[Style; 2]>) {
+    let mut graph = source.graph.clone();
+    let rule = &mut graph.css_rules[source.override_rule];
     for (decl, hue) in rule.declarations.iter_mut().zip(hues) {
         decl.value = hue.to_string();
     }
     // Evaluate the same body custom-property overrides as the authored input
     // handlers. Cascade, HSL and paint interpretation remain in css-gpui.
-    let resolved = resolver::resolve_scene_at_viewport(&graph, 1100.0, 760.0).unwrap();
-    let scene = extractor::extract_ir(&layout::compute_layout(&resolved), &graph).unwrap();
-    let find = |id| {
-        let node: &css_gpui::HtmlNode = &graph.html_nodes[id];
-        scene
-            .nodes
+    let snapshot = |graph: &SceneSourceGraph| {
+        let resolved = resolver::resolve_scene_at_viewport(graph, width, height).unwrap();
+        let scene = extractor::extract_ir(&layout::compute_layout(&resolved), graph).unwrap();
+        let find = |id| {
+            let node: &css_gpui::HtmlNode = &graph.html_nodes[id];
+            scene
+                .nodes
+                .iter()
+                .find(|resolved| resolved.source.dom_path == node.dom_path)
+                .unwrap()
+        };
+        let color = |id| paint::rgba(&find(id).typography.as_ref().unwrap().color.0).unwrap();
+        let accents = source
+            .ranges
+            .map(|id| gpui::rgba(u32::from_be_bytes(color(id))));
+        let rows = source
+            .rows
             .iter()
-            .find(|resolved| resolved.source.dom_path == node.dom_path)
-            .unwrap()
+            .map(|&id| {
+                let style = &resolved
+                    .nodes
+                    .iter()
+                    .find(|node| node.node.id == id)
+                    .unwrap()
+                    .style;
+                Style {
+                    color: color(id),
+                    fill: find(id).paint.clone(),
+                    timing: Style::timings(
+                        &style.projection_properties,
+                        style.decoration_projection_properties.get("after"),
+                    ),
+                }
+            })
+            .collect::<Vec<_>>();
+        (scene, accents, rows)
     };
-    let accents = SOURCE.ranges.map(|id| {
-        let value = &find(id).typography.as_ref().unwrap().color.0;
-        gpui::rgba(u32::from_be_bytes(paint::rgba(value).unwrap()))
-    });
-    let hover = SOURCE
-        .rows
-        .iter()
-        .map(|&id| find(id).paint.clone())
+    let (scene, accents, base) = snapshot(&graph);
+    for &id in &source.rows {
+        let attributes = &mut graph.html_nodes[id].attributes;
+        if let Some((_, classes)) = attributes.iter_mut().find(|(key, _)| key == "class") {
+            classes.push_str(" neon-native-hover");
+        } else {
+            attributes.push(("class".to_owned(), "neon-native-hover".to_owned()));
+        }
+    }
+    let (_, _, active) = snapshot(&graph);
+    let rows = base
+        .into_iter()
+        .zip(active)
+        .map(|(base, active)| [base, active])
         .collect();
-    (scene, accents, hover)
+    (scene, accents, rows)
 }

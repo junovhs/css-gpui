@@ -12,6 +12,7 @@ mod radio;
 pub mod resolver;
 mod source_graph;
 pub mod target;
+pub mod transition;
 
 pub use fixture_manifest::{
     FixtureManifest, FixtureManifestError, FixtureScene, FixtureSceneEntry, load_fixture_manifest,

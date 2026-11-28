@@ -120,7 +120,7 @@ pub struct RadioBackground {
 ///
 /// The resting text color lives in [`super::Typography`]. Interaction paint
 /// holds foreground as well as surface changes.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Paint {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background_color: Option<Color>,

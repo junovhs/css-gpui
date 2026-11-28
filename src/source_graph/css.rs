@@ -80,6 +80,18 @@ impl Parser<'_> {
                         match self.media_matches(&self.masked[index..prelude_end]) {
                             Some(true) => self.parse_block(inner, parent)?,
                             Some(false) => {}
+                            None if prelude.starts_with("@property ") => {
+                                let declarations = parse_css_declarations(
+                                    self.source,
+                                    &self.masked[inner.clone()],
+                                    self.offset + inner.start,
+                                )?;
+                                self.push_rule(
+                                    vec![prelude.trim().to_owned()],
+                                    declarations,
+                                    index..close,
+                                );
+                            }
                             None => self.push_rule(
                                 vec![prelude.trim().to_owned()],
                                 Vec::new(),
