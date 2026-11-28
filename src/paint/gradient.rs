@@ -88,6 +88,68 @@ pub fn rgba(value: &str) -> Option<[u8; 4]> {
     Some(result)
 }
 
+/// Mix two solid colors using the default shorter OKLCH hue path.
+pub(crate) fn solid_mix(value: &str) -> Option<[u8; 4]> {
+    let mut parts = layers(value.strip_prefix("color-mix(")?.strip_suffix(')')?);
+    let space = match parts.next()? {
+        "in oklab" => false,
+        "in oklch" => true,
+        _ => return None,
+    };
+    let stop = |part: &str| {
+        let weight = part
+            .rsplit_once(char::is_whitespace)
+            .and_then(|(color, value)| {
+                let weight = value.strip_suffix('%')?.parse::<f32>().ok()?;
+                (weight.is_finite() && (0.0..=100.0).contains(&weight))
+                    .then_some((color.trim(), weight / 100.0))
+            });
+        let (color, weight) = weight.map_or((part, None), |(color, weight)| (color, Some(weight)));
+        Some((
+            rgba(color)?.map(|channel| f32::from(channel) / 255.0),
+            weight,
+        ))
+    };
+    let ([r, g, b, a], first) = stop(parts.next()?)?;
+    let ([s, t, u, z], second) = stop(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let first = first.unwrap_or(1.0 - second.unwrap_or(0.5));
+    let second = second.unwrap_or(1.0 - first);
+    let total = first + second;
+    let alpha = a * first + z * second;
+    if total <= 0.0 || alpha <= 0.0 {
+        return (total > 0.0).then_some([0; 4]);
+    }
+    let progress = z * second / alpha;
+    let [l, a, b] = rgb_to_oklab([r, g, b]);
+    let [m, x, y] = rgb_to_oklab([s, t, u]);
+    let interpolate = |a: f32, b| a + (b - a) * progress;
+    let [a, b] = if space {
+        let (mut from_hue, mut to_hue) = (b.atan2(a), y.atan2(x));
+        let (from_chroma, to_chroma) = (a.hypot(b), x.hypot(y));
+        if from_chroma < 0.000004 {
+            from_hue = to_hue;
+        }
+        if to_chroma < 0.000004 {
+            to_hue = from_hue;
+        }
+        let arc = (to_hue - from_hue + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+            - std::f32::consts::PI;
+        let (sin, cos) = (from_hue + arc * progress).sin_cos();
+        let chroma = interpolate(from_chroma, to_chroma);
+        [chroma * cos, chroma * sin]
+    } else {
+        [interpolate(a, x), interpolate(b, y)]
+    };
+    let [r, g, b] = oklab_to_rgb([interpolate(l, m), a, b]);
+    Some(
+        [r, g, b, alpha / total.max(1.0)]
+            .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8),
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Shape {
     Linear(f32),

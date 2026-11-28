@@ -13,6 +13,17 @@ pub(super) struct Footer {
     pub(super) ranges: [Range; 2],
 }
 
+#[cfg(test)]
+impl Footer {
+    pub(super) fn label_bounds(&self) -> [f32; 4] {
+        self.label.bounds
+    }
+
+    pub(super) fn button_bounds(&self) -> [f32; 4] {
+        self.button.label.bounds
+    }
+}
+
 #[derive(Deserialize)]
 struct Label {
     text: String,
@@ -28,6 +39,7 @@ struct Button {
     background: [u8; 4],
     focus_color: [u8; 4],
     radius: f32,
+    border_width: f32,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +80,11 @@ pub(super) struct Range {
 }
 
 impl Range {
+    #[cfg(test)]
+    pub(super) fn bounds(&self) -> [f32; 4] {
+        self.bounds
+    }
+
     fn travel(&self) -> (f32, f32) {
         let radius = self.thumb / 2.0;
         let start = self.padding[0] + radius;
@@ -224,7 +241,7 @@ impl MenuView {
                 .items_center()
                 .justify_center()
                 .bg(rgba(u32::from_be_bytes(randomize.background)))
-                .border_1()
+                .border(px(randomize.border_width))
                 .border_color(gpui::transparent_black())
                 .rounded(px(randomize.radius))
                 .cursor_pointer(),
@@ -232,6 +249,7 @@ impl MenuView {
         let focus_color = rgba(u32::from_be_bytes(randomize.focus_color));
         let button = button
             .id("neon-randomize")
+            .debug_selector(|| "neon-randomize".to_owned())
             .track_focus(&button_focus)
             .focus(move |style| style.border_color(focus_color))
             .on_mouse_down(
@@ -255,6 +273,7 @@ impl MenuView {
             .debug_selector(|| id)
             .child(
                 place(relative(label.bounds))
+                    .debug_selector(|| "neon-footer-label".to_owned())
                     .flex()
                     .items_center()
                     .child(heading.child(label.text.clone())),
@@ -284,6 +303,7 @@ impl MenuView {
                     .bg(color)
                     .cursor_pointer()
                     .id(("neon-hue", index))
+                    .debug_selector(move || format!("neon-hue-{index}"))
                     .track_focus(&focus)
                     .on_mouse_down(
                         MouseButton::Left,

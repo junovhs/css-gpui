@@ -214,6 +214,7 @@ pub struct MenuView {
     dimensions: (u32, u32),
     origin: (f32, f32),
     initialized: bool,
+    positioned_by_click: bool,
     visible: bool,
     accepts_input: bool,
     opacity: f32,
@@ -256,6 +257,7 @@ impl MenuView {
             dimensions: (1100, 760),
             origin: (0.0, 0.0),
             initialized: false,
+            positioned_by_click: false,
             visible: true,
             accepts_input: true,
             opacity: 1.0,
@@ -402,13 +404,13 @@ impl MenuView {
         );
         if dimensions != self.dimensions || !self.initialized {
             self.dimensions = dimensions;
-            if self.initialized {
+            if self.positioned_by_click {
                 self.place(self.origin.0, self.origin.1);
             } else {
                 let [x, y, _, _] = self.config().menu;
                 self.place(x, y);
-                self.initialized = true;
             }
+            self.initialized = true;
             if let Some((_, previous)) = self.hover_texture.take() {
                 window.drop_image(previous).ok();
             }
@@ -604,6 +606,7 @@ impl Render for MenuView {
             MouseButton::Right,
             cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
                 if !view.inside(event.position) {
+                    view.positioned_by_click = true;
                     view.place(event.position.x.into(), event.position.y.into());
                     view.hovered = None;
                     view.animate(true, cx);
@@ -694,31 +697,106 @@ mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext, point, size};
 
     #[gpui::test]
-    fn startup_footer_matches_chromium_bottom_inset(cx: &mut TestAppContext) {
-        for (width, height) in [(1100.0, 760.0), (390.0, 844.0)] {
-            let view = MenuView::new(90.0).unwrap();
-            let (view, cx) = cx.add_window_view(|_, _| view);
+    fn native_startup_bounds(cx: &mut TestAppContext) {
+        // Chromium runs in a separate process. Cargo builds successfully with
+        // no oracle present. This file is only read by this native test.
+        let oracle = std::env::var_os("NEON_GLASS_BROWSER_GEOMETRY").map(|file| {
+            serde_json::from_slice::<Value>(&std::fs::read(file).expect("read Chromium oracle"))
+                .expect("parse Chromium oracle")
+        });
+        for ((width, height), source) in crate::geometry::CASES {
+            let reference = oracle.as_ref().map(|geometry| {
+                geometry
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|case| case["width"].as_u64() == Some(width as u64))
+                    .expect("oracle should cover both viewports")
+            });
+            let (view, cx) = cx.add_window_view(|_, _| MenuView::new(90.0).unwrap());
             cx.simulate_resize(size(px(width), px(height)));
             redraw(cx);
-            let (footer_id, footer_bounds, panel) = cx.read(|app| {
-                let menu = view.read(app);
-                (
-                    menu.footer_config().footer_id.as_str(),
-                    menu.footer_config().footer_bounds,
-                    menu.panel(),
-                )
-            });
-            let bounds = cx.debug_bounds(footer_id).expect("native footer");
-            let native_top = f32::from(bounds.origin.y);
-            let native_bottom = native_top + f32::from(bounds.size.height);
-            let browser_bottom = footer_bounds[1] + footer_bounds[3];
-            println!(
-                "{width}x{height} footer inset: GPUI {:.3}px, Chromium {:.3}px; native bounds {bounds:?}",
-                height - native_bottom,
-                height - browser_bottom,
+            let config: &'static Config = &CONFIGS[usize::from(width < 480.0)];
+            let panel = cx.read(|app| view.read(app).panel());
+            let mut worst: f32 = 0.0;
+            let mut check =
+                |name: &str, id: &'static str, source: [f32; 4], browser: Option<&Value>| {
+                    let bounds = cx
+                        .debug_bounds(id)
+                        .unwrap_or_else(|| panic!("missing native {name} ({id})"));
+                    let actual = [
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ];
+                    if name == "footer" {
+                        assert!(actual[1] >= panel.y as f32 + panel.height as f32);
+                    }
+                    let delta = |expected: [f32; 4]| {
+                        actual
+                            .into_iter()
+                            .zip(expected)
+                            .map(|(x, y)| (x - y).abs())
+                            .fold(0.0, f32::max)
+                    };
+                    assert!(
+                        delta(source) <= 1.0,
+                        "{width}x{height} {name}: native {actual:?}, source {source:?}"
+                    );
+                    if let Some(browser) = browser {
+                        let browser: [f32; 4] = serde_json::from_value(browser.clone()).unwrap();
+                        let error = delta(browser);
+                        worst = worst.max(error);
+                        assert!(
+                            error <= 1.0,
+                            "{width}x{height} {name}: native {actual:?}, Chromium {browser:?}"
+                        );
+                    }
+                };
+            for &(name, id, bounds) in source {
+                check(name, id, bounds, reference.map(|case| &case["boxes"][name]));
+            }
+            for (index, row) in config.rows.iter().enumerate() {
+                let [left, top, width, height] = row.bounds;
+                check(
+                    &row.label,
+                    &row.id,
+                    [left + config.menu[0], top + config.menu[1], width, height],
+                    reference.map(|case| &case["rows"][index]["bounds"]),
+                );
+            }
+            check(
+                "footer",
+                &config.footer_id,
+                config.footer_bounds,
+                reference.map(|case| &case["boxes"]["footer"]),
             );
-            assert!((native_bottom - browser_bottom).abs() <= 1.0);
-            assert!(native_top >= panel.y as f32 + panel.height as f32);
+            check(
+                "footer label",
+                "neon-footer-label",
+                config.footer.label_bounds(),
+                reference.map(|case| &case["footer"]["label"]["bounds"]),
+            );
+            check(
+                "Randomize",
+                "neon-randomize",
+                config.footer.button_bounds(),
+                reference.map(|case| &case["footer"]["button"]["bounds"]),
+            );
+            for (index, range) in config.footer.ranges.iter().enumerate() {
+                check(
+                    "hue range",
+                    ["neon-hue-0", "neon-hue-1"][index],
+                    range.bounds(),
+                    reference.map(|case| &case["footer"]["ranges"][index]["bounds"]),
+                );
+            }
+            if reference.is_some() {
+                println!(
+                    "{width}x{height} native versus Chromium: max {worst:.3} CSS px across menu, rows and footer"
+                );
+            }
         }
     }
 

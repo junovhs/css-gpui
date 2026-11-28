@@ -21,6 +21,13 @@ impl UsedBoxStyle {
     }
 }
 
+/// Source-resolved presentation of a native range control's thumb.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RangeThumb {
+    pub width: Option<f32>,
+    pub background_color: Option<Color>,
+}
+
 /// Fully resolved CSS properties for a single HTML element node in the v0.1 subset.
 ///
 /// All lengths are in CSS pixels (`f32`). Colors are normalized lowercase hex strings.
@@ -91,11 +98,13 @@ pub struct ComputedStyle {
     /// Source node ID and background while that radio is selected.
     pub(crate) radio_background: Option<(usize, Color)>,
     pub appearance_none: bool,
+    pub range_thumb: Option<RangeThumb>,
 
     // --- Typography — inheritable ---
     pub color: Option<String>,
     pub font_family: Option<String>,
     pub font_size: Option<f32>,
+    pub font_style: Option<String>,
     pub font_weight: Option<u16>,
     /// Raw CSS `line-height` value, e.g. `"normal"` or `"24px"`.
     pub line_height: Option<String>,
@@ -150,9 +159,11 @@ impl Default for ComputedStyle {
             checked_paint: StatePaint::default(),
             radio_background: None,
             appearance_none: false,
+            range_thumb: None,
             color: None,
             font_family: None,
             font_size: None,
+            font_style: None,
             font_weight: None,
             line_height: None,
             text_align: None,

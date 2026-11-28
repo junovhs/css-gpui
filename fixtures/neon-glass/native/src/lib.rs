@@ -13,18 +13,21 @@ mod geometry {
 
     mod wide {
         include!(concat!(env!("OUT_DIR"), "/viewport-1100.rs"));
-        pub(super) const CASE: super::Case = (VIEWPORT, REFERENCE);
+        pub(super) const CASE: super::Case = (VIEWPORT, SOURCE_BOUNDS);
     }
 
     mod narrow {
         include!(concat!(env!("OUT_DIR"), "/viewport-390.rs"));
-        pub(super) const CASE: super::Case = (VIEWPORT, REFERENCE);
+        pub(super) const CASE: super::Case = (VIEWPORT, SOURCE_BOUNDS);
     }
 
-    type Case = (
+    pub(crate) type Case = (
         (f32, f32),
         &'static [(&'static str, &'static str, [f32; 4])],
     );
+
+    #[cfg(feature = "interactive")]
+    pub(crate) const CASES: [Case; 2] = [wide::CASE, narrow::CASE];
 
     impl Render for View {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -38,7 +41,7 @@ mod geometry {
     }
 
     #[gpui::test]
-    fn original_menu_matches_chromium_at_both_widths(cx: &mut TestAppContext) {
+    fn original_menu_matches_source_layout_at_both_widths(cx: &mut TestAppContext) {
         for assets in [
             wide::scene_assets().list("css-gpui/"),
             narrow::scene_assets().list("css-gpui/"),
@@ -68,7 +71,7 @@ mod geometry {
                     .any(|(actual, expected)| (actual - expected).abs() > 1.0)
                 {
                     differences.push(format!(
-                        "{width}px {label}: GPUI {actual:?}, Chromium {expected:?}"
+                        "{width}px {label}: GPUI {actual:?}, source layout {expected:?}"
                     ));
                 }
             }

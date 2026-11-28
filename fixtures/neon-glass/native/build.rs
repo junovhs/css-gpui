@@ -2,53 +2,48 @@ use std::{env, fs, path::PathBuf};
 
 use css_gpui::{
     HtmlNode, SceneSourceGraph, diagnostics, extractor,
-    ir::{Color, Position, SceneIr},
+    ir::{Color, IrNode, NodeKind, Position, SceneIr},
     layout, resolver,
     target::gpui::GpuiTarget,
 };
 use serde_json::Value;
 
+#[path = "build_support/fonts.rs"]
+mod fonts;
+#[path = "build_support/footer.rs"]
+mod footer;
+
 const PEN: &str = include_str!("../source.html");
 
 fn main() {
-    println!("cargo:rerun-if-env-changed=NEON_GLASS_REFERENCE");
+    println!("cargo:rerun-if-env-changed=NEON_GLASS_ASSETS");
     println!("cargo:rerun-if-changed=../source.html");
-    let reference = PathBuf::from(
-        env::var_os("NEON_GLASS_REFERENCE")
-            .expect("set NEON_GLASS_REFERENCE to the capture.mjs output directory"),
+    let assets = PathBuf::from(
+        env::var_os("NEON_GLASS_ASSETS")
+            .expect("set NEON_GLASS_ASSETS to the verified asset directory"),
     );
-    let css_path = reference.join("linked.css");
-    let geometry_path = reference.join("geometry.json");
-    for path in [&css_path, &geometry_path] {
-        println!("cargo:rerun-if-changed={}", path.display());
-    }
-    let linked = fs::read_to_string(css_path).expect("read browser's linked.css");
-    let geometry: Value =
-        serde_json::from_str(&fs::read_to_string(geometry_path).unwrap()).unwrap();
+    let css_path = assets.join("linked.css");
+    println!("cargo:rerun-if-changed={}", css_path.display());
+    let linked = fs::read_to_string(css_path).expect("read linked authored stylesheets");
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let live = env::var_os("CARGO_FEATURE_INTERACTIVE").is_some();
+    let fonts = fonts::Fonts::load(&assets, &output);
     if live {
         fs::write(output.join("linked.css"), &linked).unwrap();
         for file in ["abstract-light.jpg", "noise-base.png"] {
-            let source = reference.join(file);
+            let source = assets.join(file);
             println!("cargo:rerun-if-changed={}", source.display());
-            fs::copy(source, output.join(file))
-                .expect("interactive build input is missing; run capture.mjs --effects");
+            fs::copy(source, output.join(file)).expect("missing verified image asset");
         }
-        embed_fonts(&reference, &output);
     }
-    let cases = geometry.as_array().unwrap();
-    assert_eq!(cases.len(), 2);
-    for case in cases {
-        let width = case["width"].as_u64().unwrap();
-        let height = case["height"].as_u64().unwrap();
-        assert!(matches!(width, 390 | 1100));
+    for (width, height) in [(1100, 760), (390, 844)] {
         let compile = || {
-            let graph = SceneSourceGraph::from_strings_at_viewport(
+            let graph = SceneSourceGraph::from_strings_at_viewport_size(
                 "neon-glass",
                 PEN,
                 &linked,
                 width as f32,
+                height as f32,
             )
             .unwrap();
             let losses = diagnostics::analyze(&graph);
@@ -61,10 +56,10 @@ fn main() {
             let resolved =
                 resolver::resolve_scene_at_viewport(&graph, width as f32, height as f32).unwrap();
             let scene = extractor::extract_ir(&layout::compute_layout(&resolved), &graph).unwrap();
-            (scene, graph)
+            (scene, graph, resolved)
         };
 
-        let (scene, graph) = compile();
+        let (scene, graph, resolved) = compile();
         fs::write(
             output.join(format!("scene-{width}.json")),
             scene.to_json().unwrap(),
@@ -112,6 +107,26 @@ fn main() {
                 .copied()
                 .filter(move |node| node.name.as_deref() == Some(tag))
         };
+        let footer = graph
+            .html_nodes
+            .iter()
+            .find(|node| node.name.as_deref() == Some("footer"))
+            .unwrap();
+        let app = graph
+            .html_nodes
+            .iter()
+            .find(|node| attr(node, "id") == Some("app"))
+            .unwrap();
+        let ir = |node: &HtmlNode| find_ir(&scene, node);
+        let bounds = layout::measure_flow(
+            &scene,
+            &resolved,
+            &graph,
+            &[&ir(menu).id, &ir(app).id],
+            [width as f32, height as f32],
+            |style, italic, text| fonts.measure(style, italic, text),
+        )
+        .unwrap();
         let boxes = [
             ("menu", menu),
             ("content", by_class("inner")),
@@ -120,24 +135,47 @@ fn main() {
             ("firstRow", by_tag("li").next().unwrap()),
             ("lastRow", by_tag("li").last().unwrap()),
             ("separator", by_tag("hr").next().unwrap()),
+            ("footer", footer),
         ];
+        let rows = by_tag("li")
+            .map(|node| {
+                let row = ir(node);
+                let label = scene
+                    .nodes
+                    .iter()
+                    .find(|node| {
+                        node.parent_id.as_deref() == Some(row.id.as_str())
+                            && node.kind == NodeKind::Text
+                    })
+                    .and_then(|node| node.text_content.as_deref())
+                    .unwrap();
+                serde_json::json!({ "label": label, "bounds": bounds[&row.id] })
+            })
+            .collect::<Vec<_>>();
+        let geometry = serde_json::json!({
+            "width": width,
+            "height": height,
+            "boxes": boxes.iter().map(|(name, node)| (*name, bounds[&ir(node).id])).collect::<std::collections::BTreeMap<_, _>>(),
+            "rows": rows,
+            "footer": footer::describe(ir(footer), &scene, &resolved, &bounds),
+        });
+        fs::write(
+            output.join(format!("source-bounds-{width}.json")),
+            serde_json::to_vec_pretty(&geometry).unwrap(),
+        )
+        .unwrap();
         rust.push_str(&format!(
             "
 const VIEWPORT: (f32, f32) = ({width}.0, {height}.0);
 "
         ));
         rust.push_str(
-            "const REFERENCE: &[(&str, &str, [f32; 4])] = &[
+            "const SOURCE_BOUNDS: &[(&str, &str, [f32; 4])] = &[
 ",
         );
-        for (name, node) in boxes {
-            let id = &scene
-                .nodes
-                .iter()
-                .find(|ir| ir.source.dom_path == node.dom_path)
-                .unwrap()
-                .id;
-            let bounds: [f32; 4] = serde_json::from_value(case["boxes"][name].clone()).unwrap();
+        for (name, node) in boxes.into_iter().filter(|(name, _)| *name != "footer") {
+            let id = &ir(node).id;
+            let bounds = bounds[id];
             rust.push_str(&format!(
                 "    ({name:?}, {id:?}, {bounds:?}),
 "
@@ -149,9 +187,17 @@ const VIEWPORT: (f32, f32) = ({width}.0, {height}.0);
         );
         fs::write(output.join(format!("viewport-{width}.rs")), rust).unwrap();
         if live {
-            build_live(&output, width, height, &scene, &graph, case, menu);
+            build_live(&output, width, height, &scene, &graph, &geometry, menu);
         }
     }
+}
+
+fn find_ir<'a>(scene: &'a SceneIr, node: &HtmlNode) -> &'a IrNode {
+    scene
+        .nodes
+        .iter()
+        .find(|ir| ir.source.dom_path == node.dom_path)
+        .unwrap()
 }
 
 fn attr<'a>(node: &'a HtmlNode, name: &str) -> Option<&'a str> {
@@ -281,9 +327,8 @@ fn build_live(
         .unwrap()
         .id
         .clone();
-    // This host supplies the inline footer and the two range controls from
-    // Chromium's measured boxes. The generic scene still emits the sidebar
-    // and header and supplies the exact same layout elsewhere.
+    // Native input binds the footer controls to the palette. Their border
+    // boxes are resolved by the same source layout pass as the overlay.
     stage.nodes.retain(|node| {
         let path = &node.source.dom_path;
         path != &footer.dom_path
@@ -369,30 +414,4 @@ fn build_live(
             .artifact,
     )
     .unwrap();
-}
-
-fn embed_fonts(reference: &std::path::Path, output: &std::path::Path) {
-    let source = reference.join("fonts");
-    let destination = output.join("fonts");
-    fs::create_dir_all(&destination).unwrap();
-    println!("cargo:rerun-if-changed={}", source.display());
-    let mut names: Vec<_> = fs::read_dir(source)
-        .expect("missing embedded fonts; run capture.mjs --native")
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.ends_with(".ttf"))
-        .collect();
-    names.sort();
-    assert!(names.len() >= 6, "expected the pinned subset fonts");
-    let mut rust = String::from("const FONTS: &[&[u8]] = &[\n");
-    for name in names {
-        let file = reference.join("fonts").join(&name);
-        println!("cargo:rerun-if-changed={}", file.display());
-        fs::copy(file, destination.join(&name)).unwrap();
-        rust.push_str(&format!(
-            "    include_bytes!({:?}),\n",
-            format!("fonts/{name}")
-        ));
-    }
-    rust.push_str("];\n");
-    fs::write(output.join("fonts.rs"), rust).unwrap();
 }

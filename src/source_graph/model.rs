@@ -92,6 +92,8 @@ pub struct HtmlNode {
     pub document_id: usize,
     /// Byte range of the opening tag, including its delimiters.
     pub start_tag_range: Option<Range<usize>>,
+    /// Raw source range for the text node, including collapsible whitespace.
+    pub text_range: Option<Range<usize>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

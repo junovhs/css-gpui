@@ -6,6 +6,7 @@ mod shadow;
 
 pub use backdrop::{Backdrop, Rect, composite_panel, composite_surface, rounded_coverage};
 
+pub(crate) use gradient::solid_mix;
 pub use gradient::{Gradient, layers, rgba};
 
 pub use mask::LuminanceMask;

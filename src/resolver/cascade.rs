@@ -30,6 +30,31 @@ pub(super) fn apply_with_lengths(
     lengths: LengthContext,
 ) {
     let value = value.trim();
+    for (prefix, start, end) in [
+        ("margin-inline", "margin-left", "margin-right"),
+        ("margin-block", "margin-top", "margin-bottom"),
+        ("padding-inline", "padding-left", "padding-right"),
+        ("padding-block", "padding-top", "padding-bottom"),
+    ] {
+        if property == prefix {
+            let mut parts = value_parts(value);
+            if let Some(first) = parts.next() {
+                let second = parts.next().unwrap_or(first);
+                if parts.next().is_none() {
+                    apply_with_lengths(style, start, first, lengths);
+                    apply_with_lengths(style, end, second, lengths);
+                }
+            }
+            return;
+        }
+        if let Some(side) = property.strip_prefix(prefix) {
+            match side {
+                "-start" => return apply_with_lengths(style, start, value, lengths),
+                "-end" => return apply_with_lengths(style, end, value, lengths),
+                _ => {}
+            }
+        }
+    }
     if property == "inset" {
         if let Some(edges) = edge_values(value) {
             for (side, length) in SIDES.into_iter().zip(edges) {
@@ -242,6 +267,9 @@ pub(super) fn apply_with_lengths(
 
         // --- Typography — inheritable ---
         "color" => style.color = parse_color(value),
+        "font-style" if matches!(value, "normal" | "italic" | "oblique") => {
+            style.font_style = Some(value.to_owned());
+        }
         "font-family" => style.font_family = Some(value.to_owned()),
         "font-size" => style.font_size = lengths.pixels(value),
         "font-weight" => {
@@ -284,6 +312,9 @@ pub fn apply_inheritance(child: &mut ComputedStyle, parent: &ComputedStyle) {
     }
     if child.font_family.is_none() {
         child.font_family = parent.font_family.clone();
+    }
+    if child.font_style.is_none() {
+        child.font_style = parent.font_style.clone();
     }
     if child.font_size.is_none() {
         child.font_size = parent.font_size;
@@ -362,6 +393,10 @@ pub fn parse_color(value: &str) -> Option<String> {
     if value == "transparent" {
         return Some("#00000000".to_owned());
     }
+    if value.starts_with("color-mix(") {
+        let [r, g, b, a] = crate::paint::solid_mix(value)?;
+        return Some(format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
+    }
     let args = value
         .strip_prefix("hsl(")
         .or_else(|| value.strip_prefix("hsla("))?
@@ -428,7 +463,10 @@ pub(super) fn edge_values(value: &str) -> Option<[&str; 4]> {
     let right = values.next().unwrap_or(top);
     let bottom = values.next().unwrap_or(top);
     let left = values.next().unwrap_or(right);
-    values.next().is_none().then_some([top, right, bottom, left])
+    values
+        .next()
+        .is_none()
+        .then_some([top, right, bottom, left])
 }
 
 fn record_box_property(style: &mut UsedBoxStyle, property: &str, value: &str) {
@@ -446,6 +484,8 @@ fn record_box_property(style: &mut UsedBoxStyle, property: &str, value: &str) {
                 "position"
                     | "display"
                     | "box-sizing"
+                    | "grid-template-columns"
+                    | "grid-template-rows"
                     | "width"
                     | "height"
                     | "min-width"

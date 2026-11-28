@@ -1266,6 +1266,7 @@ version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
+ "taffy",
 ]
 
 [[package]]
@@ -1273,9 +1274,11 @@ name = "css-gpui-neon-reference"
 version = "0.1.0"
 dependencies = [
  "css-gpui",
+ "fontdb 0.23.0",
  "gpui",
  "image",
  "rand 0.9.5",
+ "rustybuzz 0.20.1",
  "serde",
  "serde_json",
 ]

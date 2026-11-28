@@ -21,6 +21,8 @@ serde_json = "1.0"
 gpui = { version = "=0.2.2", default-features = false, features = ["test-support", "windows-manifest"] }
 
 [build-dependencies]
+fontdb = { version = "=0.23.0", default-features = false, features = ["std"] }
+rustybuzz = "=0.20.1"
 css-gpui = { path = "../../.." }
 serde_json = "1.0"
 

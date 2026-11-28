@@ -252,6 +252,8 @@ fn resolve(
         ),
     ];
 
+    let range_thumb_rules =
+        RuleIndex::parse(graph, Some("-webkit-slider-thumb"), snapshot.is_some());
     for node in &graph.html_nodes {
         if node.kind != HtmlNodeKind::Element {
             continue;
@@ -271,6 +273,9 @@ fn resolve(
         let radio = radios.radios.contains_key(&node.id);
         let (mut style, variables) =
             cascade(matches.clone(), inherited, lengths, radio, |_, _, _| true);
+        if node.name.as_deref() == Some("button") && style.font_weight.is_none() {
+            style.font_weight = Some(400);
+        }
         if let Some((parent_style, _)) = parent {
             apply_inheritance(&mut style, parent_style);
         } else if node.name.as_deref() == Some("html") {
@@ -392,6 +397,27 @@ fn resolve(
                     }
                 }
             }
+        }
+        if node.name.as_deref() == Some("input")
+            && node
+                .attributes
+                .iter()
+                .any(|(key, value)| key == "type" && value == "range")
+        {
+            let (thumb, _) = cascade(
+                range_thumb_rules.matches(node, &graph.html_nodes, snapshot),
+                &variables,
+                LengthContext {
+                    em: style.font_size.unwrap_or(lengths.em),
+                    ..lengths
+                },
+                false,
+                |_, _, _| true,
+            );
+            style.range_thumb = Some(model::RangeThumb {
+                width: thumb.width,
+                background_color: thumb.background_color.map(crate::ir::Color),
+            });
         }
         for (name, rules) in &decoration_rules {
             let matches = rules.matches(node, &graph.html_nodes, snapshot);

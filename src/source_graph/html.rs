@@ -51,6 +51,7 @@ impl HtmlTreeBuilder {
             dom_path: root.path.clone(),
             document_id,
             start_tag_range: None,
+            text_range: None,
         }];
 
         Self {
@@ -135,7 +136,7 @@ impl HtmlTreeBuilder {
             .map_or(source.len(), |offset| start + offset);
         let trimmed = source[start..end].trim();
         if !trimmed.is_empty() {
-            let _ = self.push_text(trimmed.to_owned());
+            let _ = self.push_text(trimmed.to_owned(), start..end);
         }
         end
     }
@@ -158,6 +159,7 @@ impl HtmlTreeBuilder {
             dom_path: dom_path.clone(),
             document_id: self.document_id,
             start_tag_range: Some(range),
+            text_range: None,
         });
         Ok((!start_tag.self_closing).then_some(OpenNode {
             id,
@@ -166,7 +168,7 @@ impl HtmlTreeBuilder {
         }))
     }
 
-    fn push_text(&mut self, text: String) -> Result<(), SourceGraphError> {
+    fn push_text(&mut self, text: String, range: Range<usize>) -> Result<(), SourceGraphError> {
         let (parent_id, dom_path) = self.next_child_location()?;
         let id = self.nodes.len();
         self.nodes.push(HtmlNode {
@@ -179,6 +181,7 @@ impl HtmlTreeBuilder {
             dom_path,
             document_id: self.document_id,
             start_tag_range: None,
+            text_range: Some(range),
         });
         Ok(())
     }

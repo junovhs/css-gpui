@@ -17,6 +17,7 @@ fn el(name: &str, class: &str) -> HtmlNode {
         dom_path: "0/0".to_owned(),
         document_id: 0,
         start_tag_range: None,
+        text_range: None,
     }
 }
 

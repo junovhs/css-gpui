@@ -20,11 +20,13 @@
 //! auto-sized flex items with text content) produce `None` for the relevant
 //! dimension fields. `DIA-01` reports these as unresolved geometry.
 
+pub use flow::{FlowBounds, FlowLayoutError, TextMetrics, measure_flow};
 pub use model::{Geometry, LaidOutNode, LaidOutScene};
 pub use used::{BorderBox, BoxLayoutError, UsedBoxLayout};
 
 use crate::resolver::{ComputedStyle, ResolvedScene};
 
+mod flow;
 mod model;
 mod used;
 
