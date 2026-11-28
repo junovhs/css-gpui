@@ -22,7 +22,7 @@ button, a, textarea { -webkit-tap-highlight-color: transparent; }
 .site-header { border-bottom: 1px solid var(--line); }
 .header-inner { min-height: 68px; display: flex; align-items: center; justify-content: space-between; }
 .header-inner a { text-decoration: none; }
-.header-inner nav { color: var(--muted); font-size: .9rem; }
+.header-inner nav { display: flex; gap: clamp(12px, 3vw, 24px); color: var(--muted); font-size: .9rem; }
 .brand { display: inline-flex; align-items: center; gap: 10px; font: 650 1rem var(--mono); }
 .brand-mark {
   display: grid;
@@ -36,14 +36,31 @@ button, a, textarea { -webkit-tap-highlight-color: transparent; }
 }
 
 .intro { padding-block: clamp(36px, 5vw, 72px) clamp(26px, 3.5vw, 44px); }
+.comparison-intro { padding-block: clamp(28px, 4vw, 52px) 25px; }
 .kicker { color: var(--lime); text-transform: uppercase; letter-spacing: .13em; font: 650 .85rem var(--mono); }
-h1 {
+h1, .playground-intro h2 {
   margin-block: 11px 15px;
   font: 400 clamp(3.1rem, 7vw, 6.5rem)/.98 Georgia, serif;
   letter-spacing: -.068em;
 }
-h1 em { color: var(--lime); font-weight: inherit; }
+.playground-intro h2 { font-size: clamp(2.5rem, 6vw, 4.75rem); }
+.intro em { color: var(--lime); font-weight: inherit; }
 .lede { max-width: 64ch; color: var(--muted); font-size: clamp(1rem, 1.55vw, 1.18rem); }
+
+.comparison { margin: 0; border: 1px solid var(--line); border-radius: 11px; overflow: hidden; background: #191e18; }
+.comparison video { display: block; width: 100%; height: auto; aspect-ratio: 2248 / 896; background: #101018; }
+.comparison figcaption {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 12px 15px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: .9rem;
+}
+.comparison-links { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--lime); }
 
 .playground { display: grid; grid-template-columns: minmax(0, .73fr) minmax(0, 1fr); gap: 16px; align-items: start; }
 .panel { border: 1px solid var(--line); border-radius: 11px; min-width: 0; background: #191e18; }

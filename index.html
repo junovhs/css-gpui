@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Edit HTML and CSS, preview Chroma Field, and compile it to native GPUI Rust in your browser.">
+  <meta name="description" content="Watch Neon Glass run side by side in Chromium and native GPUI, then try the HTML and CSS compiler in your browser.">
   <meta name="theme-color" content="#111411">
-  <title>CSS to GPUI · Compiler playground</title>
+  <title>CSS to GPUI · Neon Glass demo</title>
   <link rel="stylesheet" href="style.css">
   <script src="demo.js" type="module"></script>
 </head>
@@ -14,15 +14,38 @@
     <div class="shell header-inner">
       <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">{ }</span> css-gpui</a>
       <nav aria-label="Project">
+        <a href="#playground">Playground</a>
         <a href="https://github.com/junovhs/css-gpui">GitHub</a>
       </nav>
     </div>
   </header>
 
   <main class="shell">
-    <section class="intro" aria-labelledby="title">
+    <section id="neon-motion" aria-labelledby="title">
+      <div class="intro comparison-intro">
+        <p class="kicker">Chromium and native GPUI</p>
+        <h1 id="title">Neon Glass <em>in motion.</em></h1>
+        <p class="lede">Watch Simey’s Neon Glass Context Menu and its native GPUI port respond to the same mouse movements.</p>
+      </div>
+      <figure class="comparison">
+        <video controls playsinline preload="metadata" width="2248" height="896"
+               poster="media/neon-motion-poster.jpg" aria-label="Neon Glass side-by-side motion comparison"
+               aria-describedby="motion-sequence">
+          <source src="media/neon-motion.mp4" type="video/mp4">
+        </video>
+        <figcaption>
+          <p id="motion-sequence">The 16-second replay shows the menu opening, row hover, repositioning, both hue sliders, and dismissal.</p>
+          <div class="comparison-links">
+            <a href="https://codepen.io/simeydotme/pen/PwwYZOe">Original Pen by Simey</a>
+            <a href="media/neon-motion.mp4">Open MP4</a>
+          </div>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="intro playground-intro" id="playground" aria-labelledby="playground-title">
       <p class="kicker">Compiler playground</p>
-      <h1 id="title">From CSS to <em>native Rust.</em></h1>
+      <h2 id="playground-title">From CSS to <em>native Rust.</em></h2>
       <p class="lede">Edit an HTML and CSS component, preview it in the browser, and generate readable Rust for GPUI with the same compiler that powers the native build.</p>
     </section>
 
