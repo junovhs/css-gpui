@@ -3,7 +3,7 @@
 //! The entry point is [`extract_ir`], which walks the HTML node list in
 //! document order and maps each visible element or text run to an [`IrNode`].
 
-mod map;
+pub(crate) mod map;
 
 #[cfg(test)]
 mod tests;

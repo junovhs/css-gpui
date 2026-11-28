@@ -156,6 +156,44 @@ pub(crate) fn accumulated_matrix(
     Ok(matrix)
 }
 
+/// The element's own CSS `transform` around its `transform-origin`, as a 2D
+/// affine `[a, b, c, d, e, f]` (CSS `matrix()` order) in the border box's
+/// local y-down coordinates. Returns an error naming the property when the
+/// value is unsupported or the transform leaves the 2D plane.
+pub(crate) fn local_affine_2d(
+    css: &BTreeMap<String, String>,
+    size: Point,
+    font_size: f32,
+    root_font_size: f32,
+    viewport: Point,
+) -> Result<[f64; 6], (&'static str, String)> {
+    let lengths = LengthContext {
+        em: font_size,
+        rem: root_font_size,
+        viewport: Some((viewport[0] as f32, viewport[1] as f32)),
+        percent: None,
+    };
+    let transform = css.get("transform").map_or("none", String::as_str);
+    let origin = css
+        .get("transform-origin")
+        .map_or("50% 50%", String::as_str);
+    let parsed_origin = parse_origin(origin, size, lengths, true)
+        .ok_or_else(|| ("transform-origin", origin.to_owned()))?;
+    let Matrix(m) = transform_matrix(transform, size, lengths)
+        .ok_or_else(|| ("transform", transform.to_owned()))?
+        .around(parsed_origin);
+    let planar = m[0][2] == 0.0
+        && m[1][2] == 0.0
+        && m[2][0] == 0.0
+        && m[2][1] == 0.0
+        && m[2][3] == 0.0
+        && m[3] == [0.0, 0.0, 0.0, 1.0];
+    if !planar {
+        return Err(("transform", transform.to_owned()));
+    }
+    Ok([m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]])
+}
+
 fn to_screen([x, y, _, w]: HomogeneousPoint) -> Option<Point> {
     (w > 0.0).then(|| [x / w, y / w])
 }
