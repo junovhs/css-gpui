@@ -4,7 +4,7 @@ Design a component in HTML and CSS with an AI assistant, approve it in the brows
 
 ## Try the Linux release candidate
 
-Follow the [Linux setup and Build guide](release/README.md) to compile [Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) and the strict toolbar sample. [Simey’s CodePen profile](https://codepen.io/simeydotme).
+Follow the [Linux setup and Build guide](release/README.md) to build [Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) and Chroma Field, a palette study generated from HTML and CSS in strict mode. [Simey’s CodePen profile](https://codepen.io/simeydotme).
 
 ## What works today
 
