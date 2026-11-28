@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Edit HTML and CSS, preview Chroma Field, and compile it to native GPUI Rust in your browser.">
+  <meta name="theme-color" content="#111411">
+  <title>CSS to GPUI · Compiler playground</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="demo.js" type="module"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="./"><span class="brand-mark" aria-hidden="true">{ }</span> css-gpui</a>
+      <nav aria-label="Project">
+        <a href="https://github.com/junovhs/css-gpui">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <p class="kicker">Compiler playground</p>
+      <h1 id="title">From CSS to <em>native Rust.</em></h1>
+      <p class="lede">Edit an HTML and CSS component, preview it in the browser, and generate readable Rust for GPUI with the same compiler that powers the native build.</p>
+    </section>
+
+    <section class="playground" aria-label="Chroma Field playground">
+      <div class="panel editor">
+        <div class="panel-header">
+          <h2>Source &amp; output</h2>
+          <button id="reset" type="button" disabled>Reset</button>
+        </div>
+        <div class="files" role="group" aria-label="Files">
+          <button type="button" data-file="css" aria-pressed="true" disabled>source.css</button>
+          <button type="button" data-file="html" aria-pressed="false" disabled>source.html</button>
+          <button type="button" data-file="rust" aria-pressed="false" disabled>generated.rs</button>
+        </div>
+        <label class="sr-only" for="code" id="code-label">Edit source.css</label>
+        <textarea id="code" spellcheck="false" autocapitalize="none" autocomplete="off" wrap="off" aria-describedby="status" disabled></textarea>
+        <div class="actions">
+          <button id="compile" class="primary" type="button" disabled>Generate Rust</button>
+          <button id="copy" type="button" hidden>Copy Rust</button>
+          <p id="status" role="status">Loading example and compiler…</p>
+        </div>
+      </div>
+
+      <div class="panel preview">
+        <div class="panel-header">
+          <h2>Browser preview</h2>
+          <span class="dimensions">1040 × 688</span>
+        </div>
+        <div id="preview-stage">
+          <iframe id="preview" title="Interactive Chroma Field palette" sandbox=""></iframe>
+        </div>
+        <div class="preview-note">
+          <p>Try <strong>After dark</strong> in the preview, then change its surround color in CSS.</p>
+          <button type="button" id="jump" disabled>Edit color rule</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="details" aria-labelledby="about">
+      <h2 id="about">How it works</h2>
+      <p>Chroma Field is an interactive palette study. Its surround follows a CSS selector tied to a checked radio input. The playground runs strict compilation in WebAssembly and reports unsupported CSS at its source location. Use the project on Linux to build and run the generated UI in GPUI.</p>
+      <a href="https://github.com/junovhs/css-gpui#what-works-today">Read the project guide</a>
+    </section>
+  </main>
+</body>
+</html>
