@@ -10,14 +10,15 @@ use std::{
 };
 
 use css_gpui::{paint::Rect, transition::sample_cubic_bezier};
+use image::RgbaImage;
+
 use gpui::{
     App, AssetSource, Context, MouseButton, MouseExitEvent, Pixels, Point, Render, RenderImage,
     SharedString, Window, canvas, div, prelude::*, px,
 };
-use image::Rgba;
 use serde_json::Value;
 
-use crate::effects::{GlassComposer, PreparedBackdrop, gpu_texture};
+use crate::effects::{CompositedFrame, GlassComposer, PreparedBackdrop, gpu_texture};
 use footer::{Drag, Footer, FooterFocus};
 use palette::Palette;
 use rows::{Motion, Paints, Style};
@@ -52,6 +53,7 @@ pub fn register_fonts(app: &App) -> gpui::Result<()> {
 }
 
 const RESET_MS: u64 = 200;
+const PALETTES_IN_FLIGHT: usize = 3;
 
 struct Assets(Vec<Box<dyn AssetSource>>);
 
@@ -162,7 +164,20 @@ struct Stage {
 
 struct Glass {
     panel: Rect,
+    bounds: Rect,
     texture: Arc<RenderImage>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PaletteRequest {
+    revision: u64,
+    dimensions: (u32, u32),
+}
+
+struct PaletteFrame {
+    request: PaletteRequest,
+    stage: Stage,
+    glass: Glass,
 }
 
 impl Stage {
@@ -187,15 +202,70 @@ impl Stage {
             .composer
             .rasterize_prepared(&self.prepared, panel)
             .expect("paint the authored glass");
+        Glass::from_frame(panel, frame)
+    }
+}
+
+impl Glass {
+    fn from_frame(panel: Rect, frame: CompositedFrame) -> Self {
+        let (width, height) = frame.effects.dimensions();
+        let (mut left, mut top, mut right, mut bottom) = (width, height, 0, 0);
         let mut overlay = frame.effects;
-        for (front, behind) in overlay.pixels_mut().zip(frame.stage.pixels()) {
-            if front == behind {
-                *front = Rgba([0; 4]);
+        for (y, (front, behind)) in overlay
+            .chunks_exact_mut(width as usize * 4)
+            .zip(frame.stage.chunks_exact(width as usize * 4))
+            .enumerate()
+        {
+            for (x, (front, behind)) in front
+                .chunks_exact_mut(4)
+                .zip(behind.chunks_exact(4))
+                .enumerate()
+            {
+                if front == behind {
+                    front.fill(0);
+                } else {
+                    let (x, y) = (x as u32, y as u32);
+                    left = left.min(x);
+                    top = top.min(y);
+                    right = right.max(x + 1);
+                    bottom = bottom.max(y + 1);
+                }
             }
         }
+        let (bounds, cropped) = if right > left && bottom > top {
+            let bounds = Rect {
+                x: left as i32,
+                y: top as i32,
+                width: right - left,
+                height: bottom - top,
+            };
+            let mut pixels = Vec::with_capacity(bounds.width as usize * bounds.height as usize * 4);
+            for row in overlay
+                .chunks_exact(width as usize * 4)
+                .take(bottom as usize)
+                .skip(top as usize)
+            {
+                pixels.extend_from_slice(&row[left as usize * 4..right as usize * 4]);
+            }
+            (
+                bounds,
+                RgbaImage::from_raw(bounds.width, bounds.height, pixels).unwrap(),
+            )
+        } else {
+            (
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                },
+                RgbaImage::new(1, 1),
+            )
+        };
         Glass {
             panel,
-            texture: gpu_texture(overlay),
+            bounds,
+            texture: gpu_texture(cropped),
         }
     }
 }
@@ -203,8 +273,10 @@ impl Stage {
 pub struct MenuView {
     initial_palette: Arc<Palette>,
     initial_hues: [i32; 2],
-    pending_palette: bool,
-    completed_palette: Option<(Stage, Glass)>,
+    palette_revision: u64,
+    presented_revision: u64,
+    pending_palettes: Vec<PaletteRequest>,
+    completed_palette: Option<PaletteFrame>,
     hues: [i32; 2],
     footer_focus: Option<FooterFocus>,
     slider_over: Option<usize>,
@@ -251,7 +323,9 @@ impl MenuView {
                 rows: rasterize_rows(&row_styles),
             }),
             initial_hues: hues,
-            pending_palette: false,
+            palette_revision: 0,
+            presented_revision: 0,
+            pending_palettes: Vec::with_capacity(PALETTES_IN_FLIGHT),
             completed_palette: None,
             hues,
             footer_focus: None,
@@ -297,8 +371,12 @@ impl MenuView {
     fn set_hues(&mut self, hues: [i32; 2], cx: &mut Context<Self>) {
         if self.hues != hues {
             self.hues = hues;
+            self.palette_revision += 1;
             if !self.accepts_input {
                 self.animate(true, cx);
+            }
+            if self.initialized && self.pending_palettes.is_empty() {
+                self.request_palette(cx);
             }
             cx.notify();
         }
@@ -454,11 +532,13 @@ impl MenuView {
             }
             self.initialized = true;
         }
-        if let Some((stage, glass)) = self.completed_palette.take() {
-            if stage.dimensions == dimensions {
-                self.replace_stage(stage, window);
-                self.glass = Some(glass);
-            }
+        if let Some(frame) = self.completed_palette.take()
+            && frame.request.dimensions == dimensions
+            && (self.drag.is_some() || frame.request.revision == self.palette_revision)
+        {
+            self.presented_revision = frame.request.revision;
+            self.replace_stage(frame.stage, window);
+            self.glass = Some(frame.glass);
         }
         if self
             .stage
@@ -510,18 +590,26 @@ impl MenuView {
     }
 
     fn request_palette(&mut self, cx: &mut Context<Self>) {
-        if self.pending_palette || self.stage.as_ref().unwrap().hues == self.hues {
+        let request = PaletteRequest {
+            revision: self.palette_revision,
+            dimensions: self.dimensions,
+        };
+        if self.pending_palettes.len() >= PALETTES_IN_FLIGHT
+            || self.presented_revision == request.revision
+            || self.pending_palettes.contains(&request)
+        {
             return;
         }
-        self.pending_palette = true;
+        self.pending_palettes.push(request);
         let initial = Arc::clone(&self.initial_palette);
         let hues = self.hues;
         let initial_hues = self.initial_hues;
         let dimensions = self.dimensions;
         let shift = self.shift;
         let panel = self.panel();
-        // Keep the thumb on the input thread. One queued paint at a time lets
-        // later drag events replace the next palette without building a backlog.
+        // Keep the thumb on the input thread and sample the most recent hue
+        // when a worker slot opens. The small pipeline overlaps independent
+        // palettes during a drag without queuing up past pointer positions.
         let task = cx.background_executor().spawn(async move {
             let palette = if hues == initial_hues {
                 initial
@@ -542,10 +630,22 @@ impl MenuView {
             (stage, glass)
         });
         cx.spawn(async move |entity, cx| {
-            let frame = task.await;
+            let (stage, glass) = task.await;
             let _ = entity.update(cx, |view, cx| {
-                view.pending_palette = false;
-                view.completed_palette = Some(frame);
+                view.pending_palettes.retain(|pending| *pending != request);
+                if request.dimensions == view.dimensions
+                    && request.revision > view.presented_revision
+                    && view
+                        .completed_palette
+                        .as_ref()
+                        .is_none_or(|ready| ready.request.revision < request.revision)
+                {
+                    view.completed_palette = Some(PaletteFrame {
+                        request,
+                        stage,
+                        glass,
+                    });
+                }
                 cx.notify();
             });
         })
@@ -574,13 +674,14 @@ impl Render for MenuView {
             .child(stage)
             .child(self.render_footer(window, cx));
         if self.visible {
-            let glass = Arc::clone(&self.glass.as_ref().unwrap().texture);
-            // The compositor emits viewport coordinates, including glow outside the panel.
+            let glass = self.glass.as_ref().unwrap();
+            let bounds = glass.bounds;
             root = root.child(
-                texture(glass)
-                    .top_0()
-                    .left_0()
-                    .size_full()
+                texture(Arc::clone(&glass.texture))
+                    .top(px(bounds.y as f32))
+                    .left(px(bounds.x as f32))
+                    .w(px(bounds.width as f32))
+                    .h(px(bounds.height as f32))
                     .opacity(self.opacity),
             );
             let now = self.row_time(cx);
@@ -730,13 +831,17 @@ fn contains(bounds: [f32; 4], (x, y): (f32, f32)) -> bool {
 }
 
 fn rasterize_rows(styles: &[Vec<[Style; 2]>; 2]) -> [Vec<Paints>; 2] {
+    let mut cache = Vec::new();
     std::array::from_fn(|index| {
         let config = &CONFIGS[index];
         assert_eq!(styles[index].len(), config.rows.len());
         styles[index]
             .iter()
             .zip(&config.rows)
-            .map(|(style, row)| Paints::new(style, row.bounds))
+            .map(|(style, row)| {
+                let [_, _, width, height] = row.bounds;
+                Paints::new(style, (width, height), &mut cache)
+            })
             .collect()
     })
 }
@@ -867,6 +972,24 @@ mod tests {
             images(menu)
         });
         let modifiers = Modifiers::default();
+        let start = point(px(244.0), px(726.0));
+        let earlier = point(px(84.0), px(726.0));
+        cx.simulate_mouse_move(start, None, modifiers);
+        cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+        cx.simulate_mouse_move(earlier, Some(MouseButton::Left), modifiers);
+        redraw(cx);
+        cx.simulate_mouse_up(start, MouseButton::Left, modifiers);
+        redraw(cx);
+        cx.run_until_parked();
+        redraw(cx);
+        cx.read(|app| {
+            let menu = view.read(app);
+            assert_eq!(menu.hues, [255, 222]);
+            assert_eq!(menu.stage.as_ref().unwrap().hues, menu.hues);
+            let (stage, glass) = images(menu);
+            assert_eq!(stage.as_bytes(0), initial_stage.as_bytes(0));
+            assert_eq!(glass.as_bytes(0), initial_glass.as_bytes(0));
+        });
         let drag = |cx: &mut VisualTestContext, x, end| {
             let start = point(px(x), px(726.0));
             let end = point(px(end), px(726.0));
@@ -957,12 +1080,19 @@ mod tests {
                 let row = &menu.config().rows[1];
                 assert_eq!(row.label, "Calculator");
                 let canvas = menu.stage.as_ref().unwrap().texture.as_bytes(0).unwrap();
-                let glass = menu.glass.as_ref().unwrap().texture.as_bytes(0).unwrap();
+                let glass = menu.glass.as_ref().unwrap();
+                let bounds = glass.bounds;
+                let pixels = glass.texture.as_bytes(0).unwrap();
                 let panel = menu.panel();
-                let offset = 4 * ((panel.y + 100) * width as i32 + panel.x + 100) as usize;
-                assert_eq!(glass[offset + 3], 255);
-                assert_ne!(&glass[offset..offset + 3], &canvas[offset..offset + 3]);
-                samples.push(glass[offset..offset + 3].to_vec());
+                let (x, y) = (panel.x + 100, panel.y + 100);
+                let canvas_offset = 4 * (y * width as i32 + x) as usize;
+                let offset = 4 * ((y - bounds.y) * bounds.width as i32 + x - bounds.x) as usize;
+                assert_eq!(pixels[offset + 3], 255);
+                assert_ne!(
+                    &pixels[offset..offset + 3],
+                    &canvas[canvas_offset..canvas_offset + 3]
+                );
+                samples.push(pixels[offset..offset + 3].to_vec());
                 (row.id.as_str(), menu.origin, row.bounds)
             });
             let bounds = cx

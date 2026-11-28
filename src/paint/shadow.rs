@@ -64,10 +64,23 @@ impl BoxShadow {
     /// Composite the shadow behind a box. CSS blur radius is twice the
     /// approximate standard deviation of its blur kernel.
     pub fn paint(self, frame: &mut [[u8; 4]], width: u32, height: u32, bounds: Rect, radius: f32) {
+        if let Some(mask) = self.rasterize_mask(width, height, bounds, radius) {
+            mask.paint(frame, width, height, self.color);
+        }
+    }
+
+    /// Prepare the shape independently of the shadow color.
+    pub fn rasterize_mask(
+        self,
+        width: u32,
+        height: u32,
+        bounds: Rect,
+        radius: f32,
+    ) -> Option<ShadowMask> {
         let shape_width = bounds.width as f32 + 2.0 * self.spread;
         let shape_height = bounds.height as f32 + 2.0 * self.spread;
         if shape_width <= 0.0 || shape_height <= 0.0 {
-            return;
+            return None;
         }
         let sigma = self.blur_radius / 2.0;
         let pad = (sigma * 3.0).ceil() + 2.0;
@@ -78,7 +91,7 @@ impl BoxShadow {
         let right = (origin_x + shape_width + pad).ceil().min(width as f32) as i32;
         let bottom = (origin_y + shape_height + pad).ceil().min(height as f32) as i32;
         if right <= x || bottom <= y {
-            return;
+            return None;
         }
         let width_px = (right - x) as u32;
         let height_px = (bottom - y) as u32;
@@ -96,26 +109,37 @@ impl BoxShadow {
             }
         }
         let blur = Backdrop::new(width_px, height_px, &mask, sigma).unwrap();
-        for dy in 0..height_px {
-            for dx in 0..width_px {
-                let alpha = u16::from(blur.sample(dx as i32, dy as i32)[3])
-                    * u16::from(self.color[3])
-                    / 255;
-                let [r, g, b, _] = self.color;
-                mask[(dy * width_px + dx) as usize] = [r, g, b, alpha as u8];
-            }
-        }
-        stamp(
-            frame,
-            width,
-            height,
-            Rect {
+        let alpha = (0..height_px)
+            .flat_map(|dy| {
+                let blur = &blur;
+                (0..width_px).map(move |dx| blur.sample(dx as i32, dy as i32)[3])
+            })
+            .collect();
+        Some(ShadowMask {
+            bounds: Rect {
                 x,
                 y,
                 width: width_px,
                 height: height_px,
             },
-            &mask,
-        );
+            alpha,
+        })
+    }
+}
+
+/// A reusable shadow coverage raster in scene coordinates.
+pub struct ShadowMask {
+    bounds: Rect,
+    alpha: Vec<u8>,
+}
+
+impl ShadowMask {
+    pub fn paint(&self, frame: &mut [[u8; 4]], width: u32, height: u32, [r, g, b, a]: [u8; 4]) {
+        let pixels: Vec<_> = self
+            .alpha
+            .iter()
+            .map(|alpha| [r, g, b, (u16::from(*alpha) * u16::from(a) / 255) as u8])
+            .collect();
+        stamp(frame, width, height, self.bounds, &pixels);
     }
 }

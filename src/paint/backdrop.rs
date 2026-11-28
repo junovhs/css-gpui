@@ -19,6 +19,30 @@ impl Backdrop {
     /// Prepare a blur in premultiplied sRGB, sampling the whole scene before
     /// applying the panel clip.
     pub fn new(width: u32, height: u32, rgba: &[[u8; 4]], sigma: f32) -> Option<Self> {
+        Self::prepare(width, height, rgba, sigma, None)
+    }
+
+    /// Blur through the requested rectangle, including the kernel's trailing
+    /// halo. Keep the original top and left edges so each sliding sum starts
+    /// at the same pixel and accumulates in the same order as a full blur.
+    /// Create another snapshot when sampling a different rectangle.
+    pub fn for_rect(
+        width: u32,
+        height: u32,
+        rgba: &[[u8; 4]],
+        sigma: f32,
+        region: Rect,
+    ) -> Option<Self> {
+        Self::prepare(width, height, rgba, sigma, Some(region))
+    }
+
+    fn prepare(
+        width: u32,
+        height: u32,
+        rgba: &[[u8; 4]],
+        sigma: f32,
+        region: Option<Rect>,
+    ) -> Option<Self> {
         let (width, height) = (width as usize, height as usize);
         if width == 0
             || height == 0
@@ -29,12 +53,30 @@ impl Backdrop {
             return None;
         }
 
-        let mut pixels: Vec<_> = rgba.iter().map(|&pixel| premultiply(pixel)).collect();
+        let radii = box_radii(sigma);
+        let halo = radii.into_iter().sum::<usize>();
+        let limit = |origin, size, dimension| {
+            ((i64::from(origin) + i64::from(size)).clamp(1, dimension as i64) as usize)
+                .saturating_add(halo)
+                .min(dimension)
+        };
+        let (crop_width, crop_height) = region.map_or((width, height), |rect| {
+            (
+                limit(rect.x, rect.width, width),
+                limit(rect.y, rect.height, height),
+            )
+        });
+        let mut pixels: Vec<_> = rgba
+            .chunks_exact(width)
+            .take(crop_height)
+            .flat_map(|row| row[..crop_width].iter().map(|&pixel| premultiply(pixel)))
+            .collect();
+        let (width, height) = (crop_width, crop_height);
         if sigma > 0.0 {
             let mut scratch = vec![[0.0; 4]; pixels.len()];
-            for radius in box_radii(sigma) {
-                blur_lines(&pixels, &mut scratch, width, height, 1, width, radius);
-                blur_lines(&scratch, &mut pixels, height, width, width, 1, radius);
+            for radius in radii {
+                blur_lines(&pixels, &mut scratch, width, height, radius);
+                blur_vertical(&scratch, &mut pixels, width, height, radius);
             }
         }
         Some(Self {
@@ -76,17 +118,31 @@ pub fn composite_surface(
     foreground: impl Fn(f32, f32, f32, f32) -> [f32; 4],
 ) -> Option<Vec<[u8; 4]>> {
     let (width, height) = (bounds.width as usize, bounds.height as usize);
-    let mut result = Vec::with_capacity(width.checked_mul(height)?);
-    for y in 0..height {
-        for x in 0..width {
-            let coverage = rounded_coverage(
-                x as f32 + 0.5,
-                y as f32 + 0.5,
-                width as f32,
-                height as f32,
-                corner_radius,
-            );
-            let mut fill = foreground(x as f32 + 0.5, y as f32 + 0.5, width as f32, height as f32);
+    let mut result = vec![[0; 4]; width.checked_mul(height)?];
+    if width != 0 {
+        let scanline = surface_scanlines(backdrop, bounds, corner_radius, foreground);
+        for (y, row) in result.chunks_exact_mut(width).enumerate() {
+            scanline(y as u32, row);
+        }
+    }
+    Some(result)
+}
+
+/// Prepare independent panel scanlines. Each row must have the panel width.
+pub fn surface_scanlines(
+    backdrop: &Backdrop,
+    bounds: Rect,
+    corner_radius: f32,
+    foreground: impl Fn(f32, f32, f32, f32) -> [f32; 4],
+) -> impl Fn(u32, &mut [[u8; 4]]) {
+    move |y, row| {
+        debug_assert_eq!(row.len(), bounds.width as usize);
+        let (width, height) = (bounds.width as f32, bounds.height as f32);
+        let fy = y as f32 + 0.5;
+        for (x, pixel) in row.iter_mut().enumerate() {
+            let fx = x as f32 + 0.5;
+            let coverage = rounded_coverage(fx, fy, width, height, corner_radius);
+            let mut fill = foreground(fx, fy, width, height);
             let alpha = fill[3];
             for channel in &mut fill[..3] {
                 *channel *= alpha;
@@ -95,12 +151,11 @@ pub fn composite_surface(
                 bounds.x.saturating_add(x as i32),
                 bounds.y.saturating_add(y as i32),
             );
-            result.push(quantize(std::array::from_fn(|channel| {
+            *pixel = quantize(std::array::from_fn(|channel| {
                 coverage * (fill[channel] + behind[channel] * (1.0 - fill[3]))
-            })));
+            }));
         }
     }
-    Some(result)
 }
 
 /// Fractional coverage of a pixel centered at (x, y) in a rounded rectangle.
@@ -111,7 +166,12 @@ pub fn rounded_coverage(x: f32, y: f32, width: f32, height: f32, radius: f32) ->
     let radius = radius.max(0.0).min(width.min(height) * 0.5);
     let dx = (x - width * 0.5).abs() - (width * 0.5 - radius);
     let dy = (y - height * 0.5).abs() - (height * 0.5 - radius);
-    let distance = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
+    let corner = if dx > 0.0 && dy > 0.0 {
+        dx.hypot(dy)
+    } else {
+        dx.max(dy).max(0.0)
+    };
+    let distance = corner + dx.max(dy).min(0.0) - radius;
     (0.5 - distance).clamp(0.0, 1.0)
 }
 
@@ -165,14 +225,12 @@ fn blur_lines(
     output: &mut [[f32; 4]],
     length: usize,
     lines: usize,
-    stride: usize,
-    line_stride: usize,
     radius: usize,
 ) {
     let scale = 1.0 / (2 * radius + 1) as f32;
     for line in 0..lines {
-        let start = line * line_stride;
-        let pixel = |position: usize| input[start + position * stride];
+        let start = line * length;
+        let pixel = |position: usize| input[start + position];
         let mut sum = pixel(0).map(|channel| channel * (radius + 1) as f32);
         let end = radius.min(length - 1);
         for index in 1..=end {
@@ -187,9 +245,52 @@ fn blur_lines(
         }
 
         for index in 0..length {
-            output[start + index * stride] = sum.map(|channel| channel * scale);
+            output[start + index] = sum.map(|channel| channel * scale);
             let leaving = pixel(index.saturating_sub(radius));
             let entering = pixel((index + radius + 1).min(length - 1));
+            for channel in 0..4 {
+                sum[channel] += entering[channel] - leaving[channel];
+            }
+        }
+    }
+}
+
+// Visit contiguous rows in both directions. For each column the initial
+// sum and every subsequent addition have the same order as a line pass.
+fn blur_vertical(
+    input: &[[f32; 4]],
+    output: &mut [[f32; 4]],
+    width: usize,
+    height: usize,
+    radius: usize,
+) {
+    let scale = 1.0 / (2 * radius + 1) as f32;
+    let rows = |index: usize| &input[index * width..(index + 1) * width];
+    let mut sums: Vec<_> = rows(0)
+        .iter()
+        .map(|pixel| pixel.map(|v| v * (radius + 1) as f32))
+        .collect();
+    let end = radius.min(height - 1);
+    for index in 1..=end {
+        for (sum, pixel) in sums.iter_mut().zip(rows(index)) {
+            for channel in 0..4 {
+                sum[channel] += pixel[channel];
+            }
+        }
+    }
+    for (sum, pixel) in sums.iter_mut().zip(rows(height - 1)) {
+        for channel in 0..4 {
+            sum[channel] += pixel[channel] * (radius - end) as f32;
+        }
+    }
+
+    for (index, output) in output.chunks_exact_mut(width).enumerate() {
+        let leaving = rows(index.saturating_sub(radius));
+        let entering = rows((index + radius + 1).min(height - 1));
+        for (((out, sum), leaving), entering) in
+            output.iter_mut().zip(&mut sums).zip(leaving).zip(entering)
+        {
+            *out = sum.map(|value| value * scale);
             for channel in 0..4 {
                 sum[channel] += entering[channel] - leaving[channel];
             }

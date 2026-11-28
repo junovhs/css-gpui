@@ -152,7 +152,7 @@ pub(crate) fn solid_mix(value: &str) -> Option<[u8; 4]> {
 
 #[derive(Clone, Copy, Debug)]
 enum Shape {
-    Linear(f32),
+    Linear { sin: f32, cos: f32 },
     Conic(f32),
     Radial,
 }
@@ -171,8 +171,12 @@ impl Gradient {
     pub fn parse(input: &str) -> Option<Self> {
         let (kind, value) = input.split_once('(')?;
         let repeating = kind == "repeating-linear-gradient";
+        let linear = |degrees: f32| {
+            let (sin, cos) = degrees.to_radians().sin_cos();
+            Shape::Linear { sin, cos }
+        };
         let shape = match kind {
-            "linear-gradient" | "repeating-linear-gradient" => Shape::Linear(180.0),
+            "linear-gradient" | "repeating-linear-gradient" => linear(180.0),
             "conic-gradient" => Shape::Conic(0.0),
             "radial-gradient" => Shape::Radial,
             _ => return None,
@@ -188,7 +192,7 @@ impl Gradient {
             let direction = direction.trim();
             oklab = matches!(interpolation.trim(), "oklab" | "oklch");
             shape = match shape {
-                Shape::Linear(_) => Shape::Linear(match direction {
+                Shape::Linear { .. } => linear(match direction {
                     "to top" => 0.0,
                     "to right" => 90.0,
                     "to bottom" => 180.0,
@@ -258,9 +262,8 @@ impl Gradient {
             .collect();
         Some(Self {
             shape: match shape {
-                Shape::Linear(angle) => Shape::Linear(angle.to_radians()),
                 Shape::Conic(angle) => Shape::Conic(angle.to_radians()),
-                Shape::Radial => Shape::Radial,
+                _ => shape,
             },
             oklab,
             repeating,
@@ -270,11 +273,14 @@ impl Gradient {
 
     /// Sample a point in the layer rectangle, in CSS pixels.
     pub fn sample(&self, x: f32, y: f32, width: f32, height: f32) -> [f32; 4] {
+        self.sample_progress(self.progress(x, y, width, height))
+    }
+
+    fn progress(&self, x: f32, y: f32, width: f32, height: f32) -> f32 {
         let dx = x - width * 0.5;
         let dy = y - height * 0.5;
-        let progress = match self.shape {
-            Shape::Linear(angle) => {
-                let (sin, cos) = angle.sin_cos();
+        match self.shape {
+            Shape::Linear { sin, cos } => {
                 let length = sin.abs() * width + cos.abs() * height;
                 if length > 0.0 {
                     0.5 + (dx * sin - dy * cos) / length
@@ -289,7 +295,10 @@ impl Gradient {
                 // The corner is one radius away in the ellipse's coordinates.
                 (dx / width).hypot(dy / height) * std::f32::consts::SQRT_2
             }
-        };
+        }
+    }
+
+    fn sample_progress(&self, progress: f32) -> [f32; 4] {
         let progress = if self.repeating {
             let first = self.stops[0].0;
             let period = self.stops.last().unwrap().0 - first;
@@ -322,6 +331,80 @@ impl Gradient {
             b.clamp(0.0, 1.0),
             alpha,
         ]
+    }
+}
+
+impl Gradient {
+    /// Cache the few exact progress values along the minor axis of a nearly
+    /// cardinal gradient. Floating point trig leaves a tiny cross-axis term,
+    /// so use the original progress bits as the lookup key.
+    pub(super) fn raster_axis(&self, width: u32, height: u32) -> Option<GradientAxis> {
+        let Shape::Linear { sin, cos } = self.shape else {
+            return None;
+        };
+        let horizontal = cos.abs() <= f32::EPSILON;
+        if !horizontal && sin.abs() > f32::EPSILON {
+            return None;
+        }
+        let (major, minor) = if horizontal {
+            (width, height)
+        } else {
+            (height, width)
+        };
+        let width = width as f32;
+        let height = height as f32;
+        let samples = (0..major)
+            .map(|coordinate| {
+                let coordinate = coordinate as f32 + 0.5;
+                let progress = |other| {
+                    if horizontal {
+                        self.progress(coordinate, other, width, height)
+                    } else {
+                        self.progress(other, coordinate, width, height)
+                    }
+                };
+                let a = progress(0.5);
+                let b = progress(minor as f32 - 0.5);
+                let start = a.min(b).to_bits();
+                let end = a.max(b).to_bits();
+                let values = if end >= start && end - start < 8 {
+                    (start..=end)
+                        .map(|bits| self.sample_progress(f32::from_bits(bits)))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                (start, values)
+            })
+            .collect();
+        Some(GradientAxis {
+            horizontal,
+            samples,
+        })
+    }
+}
+
+pub(super) struct GradientAxis {
+    horizontal: bool,
+    samples: Vec<(u32, Vec<[f32; 4]>)>,
+}
+
+impl GradientAxis {
+    pub(super) fn sample(
+        &self,
+        gradient: &Gradient,
+        x: u32,
+        y: u32,
+        dimensions: (f32, f32),
+    ) -> [f32; 4] {
+        let index = if self.horizontal { x } else { y };
+        let (start, samples) = &self.samples[index as usize];
+        let progress =
+            gradient.progress(x as f32 + 0.5, y as f32 + 0.5, dimensions.0, dimensions.1);
+        samples
+            .get(progress.to_bits().wrapping_sub(*start) as usize)
+            .copied()
+            .unwrap_or_else(|| gradient.sample_progress(progress))
     }
 }
 

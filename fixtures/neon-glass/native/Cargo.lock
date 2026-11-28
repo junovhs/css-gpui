@@ -1278,6 +1278,7 @@ dependencies = [
  "gpui",
  "image",
  "rand 0.9.5",
+ "rayon",
  "rustybuzz 0.20.1",
  "serde",
  "serde_json",

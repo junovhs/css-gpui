@@ -1,13 +1,18 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex},
+};
 
 use css_gpui::{
     ir::{IrNode, Paint, SceneIr},
     paint::{Backdrop, Background, LuminanceMask, Rect, rounded_coverage, stamp},
 };
 
+use rayon::prelude::*;
+
 type Declarations = BTreeMap<String, String>;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct BoxBounds {
     x: f32,
     y: f32,
@@ -71,15 +76,52 @@ impl BoxBounds {
     }
 }
 
-pub fn paint_glow(
-    frame: &mut [[u8; 4]],
-    dimensions: (u32, u32),
+#[derive(Default)]
+pub struct GlowCache(Mutex<HashMap<String, CachedGlow>>);
+
+struct CachedGlow {
+    parent: BoxBounds,
+    radius: f32,
+    paint: Paint,
+    layer: Option<Arc<GlowLayer>>,
+}
+
+impl GlowCache {
+    fn raster(
+        &self,
+        node: &IrNode,
+        parent: BoxBounds,
+        radius: f32,
+        noise: &LuminanceMask,
+        noise_url: &str,
+    ) -> Result<Option<Arc<GlowLayer>>, String> {
+        if let Some(entry) = self.0.lock().unwrap().get(&node.id).filter(|entry| {
+            entry.parent == parent && entry.radius == radius && entry.paint == node.paint
+        }) {
+            return Ok(entry.layer.clone());
+        }
+        let layer = raster_group(parent, radius, &node.paint, noise, noise_url)?.map(Arc::new);
+        self.0.lock().unwrap().insert(
+            node.id.clone(),
+            CachedGlow {
+                parent,
+                radius,
+                paint: node.paint.clone(),
+                layer: layer.clone(),
+            },
+        );
+        Ok(layer)
+    }
+}
+
+pub fn raster_glow(
     panel: Rect,
     scene: &SceneIr,
     menu: &IrNode,
     noise: &LuminanceMask,
     noise_url: &str,
-) -> Result<usize, String> {
+    cache: &GlowCache,
+) -> Result<(usize, Vec<Arc<GlowLayer>>), String> {
     let radius = menu.paint.border_radius.unwrap_or(0.0);
     let panel = BoxBounds {
         x: panel.x as f32,
@@ -103,32 +145,39 @@ pub fn paint_glow(
         })
         .collect();
     groups.sort_by_key(|node| number(&node.paint.placement, "z-index", 0.0) as i32);
-    for node in &groups {
-        paint_group(
-            frame,
-            dimensions,
-            parent,
-            radius,
-            &node.paint,
-            noise,
-            noise_url,
-        )?;
-    }
-    Ok(groups.len())
+    let layers = groups
+        .par_iter()
+        .map(|node| cache.raster(node, parent, radius, noise, noise_url))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((groups.len(), layers.into_iter().flatten().collect()))
 }
 
-fn paint_group(
-    frame: &mut [[u8; 4]],
-    (width, height): (u32, u32),
+pub struct GlowLayer {
+    bounds: Rect,
+    pixels: Vec<[u8; 4]>,
+    additive: bool,
+}
+
+impl GlowLayer {
+    pub fn paint(&self, frame: &mut [[u8; 4]], (width, height): (u32, u32)) {
+        if self.additive {
+            add(frame, width, height, self.bounds, &self.pixels);
+        } else {
+            stamp(frame, width, height, self.bounds, &self.pixels);
+        }
+    }
+}
+
+fn raster_group(
     parent: BoxBounds,
     parent_radius: f32,
     paint: &Paint,
     noise: &LuminanceMask,
     noise_url: &str,
-) -> Result<(), String> {
+) -> Result<Option<GlowLayer>, String> {
     let bounds = parent.positioned(&paint.placement);
     if bounds.width == 0.0 || bounds.height == 0.0 {
-        return Ok(());
+        return Ok(None);
     }
     let border = paint.border.as_ref().map_or(0.0, |border| border.width);
     let radius = paint.border_radius.unwrap_or(parent_radius);
@@ -200,6 +249,10 @@ fn paint_group(
             let fx = px - bounds.x;
             let fy = py - bounds.y;
             let mut color = blur_pixels.sample(x as i32, y as i32);
+            if color[3] == 0 {
+                texture[(y * buffer.width + x) as usize] = [0; 4];
+                continue;
+            }
             let coverage = if box_ring {
                 ring_coverage(fx, fy, bounds, radius, border)
             } else if noise_mask
@@ -222,12 +275,11 @@ fn paint_group(
             texture[(y * buffer.width + x) as usize] = color;
         }
     }
-    if additive {
-        add(frame, width, height, buffer, &texture);
-    } else {
-        stamp(frame, width, height, buffer, &texture);
-    }
-    Ok(())
+    Ok(Some(GlowLayer {
+        bounds: buffer,
+        pixels: texture,
+        additive,
+    }))
 }
 
 fn paint_layer(
@@ -252,14 +304,19 @@ fn paint_layer(
         for x in 0..raster.width {
             let fx = raster.x as f32 + x as f32 + 0.5 - bounds.x;
             let fy = raster.y as f32 + y as f32 + 0.5 - bounds.y;
-            let mut color = fill.sample(fx, fy, bounds.width, bounds.height);
-            color[3] *= opacity
+            let coverage = opacity
                 * if box_ring {
                     ring_coverage(fx, fy, bounds, radius, border)
                 } else {
                     corner_coverage(fx, fy, bounds.width, bounds.height, radius)
                 };
-            fg.push(color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8));
+            if coverage == 0.0 {
+                fg.push([0; 4]);
+            } else {
+                let mut color = fill.sample(fx, fy, bounds.width, bounds.height);
+                color[3] *= coverage;
+                fg.push(color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8));
+            }
         }
     }
     stamp(

@@ -81,3 +81,77 @@ fn compares_custom_backdrop_to_chromium() {
         assert!(mean <= 3.0 && worst <= 12);
     }
 }
+
+#[test]
+fn clipped_blur_reads_the_full_kernel_at_panel_edges() {
+    let rgba: Vec<_> = (0..WIDTH * HEIGHT)
+        .map(|index| {
+            let seed = index.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            seed.to_be_bytes()
+        })
+        .collect();
+    let full = Backdrop::new(WIDTH, HEIGHT, &rgba, 12.0).unwrap();
+    for panel in [
+        Rect {
+            width: 53,
+            height: 37,
+            ..PANEL
+        },
+        Rect {
+            x: -20,
+            y: -13,
+            width: 64,
+            height: 50,
+        },
+        Rect {
+            x: 240,
+            y: 139,
+            width: 37,
+            height: 52,
+        },
+    ] {
+        let clipped = Backdrop::for_rect(WIDTH, HEIGHT, &rgba, 12.0, panel).unwrap();
+        let paint = |backdrop| composite_panel(backdrop, panel, 9.0, [29, 23, 11, 73]).unwrap();
+        assert_eq!(paint(&clipped), paint(&full));
+    }
+}
+
+#[test]
+fn prepared_background_scanlines_match_direct_samples() {
+    use css_gpui::{
+        ir::Paint,
+        paint::{Background, ImagePixels},
+    };
+
+    let pixels = [
+        [91, 122, 50, 70],
+        [220, 70, 23, 210],
+        [203, 40, 90, 255],
+        [2, 23, 117, 255],
+    ];
+    let (width, height) = (913u32, 79u32);
+    let paint = Paint {
+        effects: [
+            ("background-image", "url(texture), linear-gradient(to right in oklab, #cb133b, #34ad7d), linear-gradient(44deg, #61abdd22, #44ee7700)"),
+            ("background-blend-mode", "hard-light"),
+            ("background-size", "cover"),
+        ].into_iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect(),
+        ..Paint::default()
+    };
+    let image = ImagePixels {
+        width: 2,
+        height: 2,
+        rgba: &pixels,
+    };
+    let background = Background::new(&paint, |_| Some(image), (31.3, -42.0)).unwrap();
+    let raster = background.rasterize(width, height);
+    let direct = (0..height).flat_map(|y| {
+        let background = &background;
+        (0..width).map(move |x| {
+            background
+                .sample(x as f32 + 0.5, y as f32 + 0.5, width as f32, height as f32)
+                .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+        })
+    });
+    assert!(raster.into_iter().eq(direct));
+}

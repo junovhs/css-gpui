@@ -39,17 +39,43 @@ pub(super) struct Paints {
     edge: [Option<Arc<RenderImage>>; 2],
 }
 
+type TexturePair = (Option<Arc<RenderImage>>, Option<Arc<RenderImage>>);
+pub(super) struct CachedRow<'a> {
+    paint: &'a Paint,
+    size: (f32, f32),
+    textures: TexturePair,
+}
+
 impl Paints {
-    pub fn new(styles: &[Style; 2], [_, _, width, height]: [f32; 4]) -> Self {
+    pub fn new<'a>(
+        styles: &'a [Style; 2],
+        size: (f32, f32),
+        cache: &mut Vec<CachedRow<'a>>,
+    ) -> Self {
+        let textures = styles.each_ref().map(|style| {
+            if let Some(row) = cache
+                .iter()
+                .find(|row| row.paint == &style.fill && row.size == size)
+            {
+                return row.textures.clone();
+            }
+            let textures = (
+                fill(&style.fill, size.0, size.1),
+                edge(&style.fill, size.0, size.1),
+            );
+            cache.push(CachedRow {
+                paint: &style.fill,
+                size,
+                textures: textures.clone(),
+            });
+            textures
+        });
+        let [(fill0, edge0), (fill1, edge1)] = textures;
         Self {
             colors: styles.each_ref().map(|style| style.color),
             timings: styles.each_ref().map(|style| style.timing),
-            fill: styles
-                .each_ref()
-                .map(|style| fill(&style.fill, width, height)),
-            edge: styles
-                .each_ref()
-                .map(|style| edge(&style.fill, width, height)),
+            fill: [fill0, fill1],
+            edge: [edge0, edge1],
         }
     }
 

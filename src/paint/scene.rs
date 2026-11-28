@@ -18,20 +18,53 @@ impl ImagePixels<'_> {
     }
 
     fn sample(self, x: f32, y: f32) -> [f32; 4] {
-        let x = x.clamp(0.0, (self.width - 1) as f32);
-        let y = y.clamp(0.0, (self.height - 1) as f32);
-        let x0 = x.floor() as u32;
-        let y0 = y.floor() as u32;
-        let x1 = (x0 + 1).min(self.width - 1);
-        let y1 = (y0 + 1).min(self.height - 1);
-        let t = x.fract();
-        let u = y.fract();
+        self.interpolate(
+            ImageCoordinate::new(x, self.width),
+            ImageCoordinate::new(y, self.height),
+        )
+    }
+
+    fn interpolate(self, x: ImageCoordinate, y: ImageCoordinate) -> [f32; 4] {
+        let ImageCoordinate {
+            lo: x0,
+            hi: x1,
+            fraction: t,
+        } = x;
+        let ImageCoordinate {
+            lo: y0,
+            hi: y1,
+            fraction: u,
+        } = y;
         let get = |x, y| normalized(self.rgba[(y * self.width + x) as usize]);
         let [nw, ne, sw, se] = [get(x0, y0), get(x1, y0), get(x0, y1), get(x1, y1)];
         std::array::from_fn(|i| {
             (nw[i] * (1.0 - t) + ne[i] * t) * (1.0 - u) + (sw[i] * (1.0 - t) + se[i] * t) * u
         })
     }
+}
+
+#[derive(Clone, Copy)]
+struct ImageCoordinate {
+    lo: u32,
+    hi: u32,
+    fraction: f32,
+}
+
+impl ImageCoordinate {
+    fn new(coordinate: f32, length: u32) -> Self {
+        let coordinate = coordinate.clamp(0.0, (length - 1) as f32);
+        let lo = coordinate.floor() as u32;
+        Self {
+            lo,
+            hi: (lo + 1).min(length - 1),
+            fraction: coordinate.fract(),
+        }
+    }
+}
+
+enum RasterLayer<'a> {
+    Gradient(&'a Gradient, Option<super::gradient::GradientAxis>),
+    Image(ImagePixels<'a>, Vec<ImageCoordinate>, Vec<ImageCoordinate>),
 }
 
 enum Layer<'a> {
@@ -126,14 +159,77 @@ impl<'a> Background<'a> {
     }
 
     pub fn rasterize(&self, width: u32, height: u32) -> Vec<[u8; 4]> {
-        (0..height)
-            .flat_map(|y| {
-                (0..width).map(move |x| {
-                    self.sample(x as f32 + 0.5, y as f32 + 0.5, width as f32, height as f32)
-                        .map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)
-                })
+        let scanline = self.scanlines(width, height);
+        let mut pixels = vec![[0; 4]; width as usize * height as usize];
+        if width != 0 {
+            for (y, row) in pixels.chunks_exact_mut(width as usize).enumerate() {
+                scanline(y as u32, row);
+            }
+        }
+        pixels
+    }
+
+    /// Prepare reusable gradient samples and image coordinates for independent
+    /// raster scanlines. Each row must have the requested viewport width.
+    pub fn scanlines(&self, width: u32, height: u32) -> impl Fn(u32, &mut [[u8; 4]]) + Sync {
+        let dimensions = (width as f32, height as f32);
+        let layers: Vec<_> = self
+            .layers
+            .iter()
+            .rev()
+            .map(|layer| match layer {
+                Layer::Gradient(gradient) => {
+                    RasterLayer::Gradient(gradient, gradient.raster_axis(width, height))
+                }
+                Layer::Image(image) => {
+                    let (w, h) = dimensions;
+                    let scale = if self.cover {
+                        (w / image.width as f32).max(h / image.height as f32)
+                    } else {
+                        1.0
+                    };
+                    let axis = |size, image_size, offset| {
+                        let origin = (size as f32 - image_size as f32 * scale) * 0.5;
+                        (0..size)
+                            .map(|position| {
+                                let coordinate =
+                                    (position as f32 + 0.5 - origin - offset) / scale - 0.5;
+                                ImageCoordinate::new(coordinate, image_size)
+                            })
+                            .collect()
+                    };
+                    RasterLayer::Image(
+                        *image,
+                        axis(width, image.width, self.offset.0),
+                        axis(height, image.height, self.offset.1),
+                    )
+                }
             })
-            .collect()
+            .collect();
+
+        move |y, row| {
+            debug_assert_eq!(row.len(), width as usize);
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let color = layers.iter().fold(self.base, |behind, layer| {
+                    let source = match layer {
+                        RasterLayer::Gradient(gradient, Some(axis)) => {
+                            axis.sample(gradient, x as u32, y, dimensions)
+                        }
+                        RasterLayer::Gradient(gradient, None) => gradient.sample(
+                            x as f32 + 0.5,
+                            y as f32 + 0.5,
+                            dimensions.0,
+                            dimensions.1,
+                        ),
+                        RasterLayer::Image(image, xx, yy) => {
+                            image.interpolate(xx[x], yy[y as usize])
+                        }
+                    };
+                    blend_over(source, behind, self.hard_light)
+                });
+                *pixel = color.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+        }
     }
 }
 
@@ -156,6 +252,19 @@ fn normalized(rgba: [u8; 4]) -> [f32; 4] {
 }
 
 fn blend_over(front: [f32; 4], back: [f32; 4], hard_light: bool) -> [f32; 4] {
+    if front[3] == 1.0 {
+        if !hard_light || back[3] == 0.0 {
+            return front;
+        }
+        if back[3] == 1.0 {
+            return [
+                hard_light_channel(front[0], back[0]),
+                hard_light_channel(front[1], back[1]),
+                hard_light_channel(front[2], back[2]),
+                1.0,
+            ];
+        }
+    }
     let alpha = front[3] + back[3] * (1.0 - front[3]);
     if alpha == 0.0 {
         return [0.0; 4];
@@ -168,14 +277,20 @@ fn blend_over(front: [f32; 4], back: [f32; 4], hard_light: bool) -> [f32; 4] {
         let destination = back[i];
         let blend = if !hard_light {
             source
-        } else if source <= 0.5 {
-            2.0 * destination * source
         } else {
-            1.0 - 2.0 * (1.0 - destination) * (1.0 - source)
+            hard_light_channel(source, destination)
         };
         let mixed = source * (1.0 - back[3]) + blend * back[3];
         (front[3] * mixed + back[3] * (1.0 - front[3]) * destination) / alpha
     })
+}
+
+fn hard_light_channel(source: f32, destination: f32) -> f32 {
+    if source <= 0.5 {
+        2.0 * destination * source
+    } else {
+        1.0 - 2.0 * (1.0 - destination) * (1.0 - source)
+    }
 }
 
 /// Composite a texture into a frame at its original scene position.

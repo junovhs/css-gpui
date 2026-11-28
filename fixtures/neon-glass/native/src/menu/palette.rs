@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 use css_gpui::{SceneSourceGraph, extractor, ir::SceneIr, layout, paint, resolver};
 use gpui::Rgba;
 
-use crate::effects::GlassComposer;
+use crate::effects::{GlassComposer, PAINT_WORKERS};
 
 use super::rows::{Paints, Style};
 
@@ -86,8 +86,12 @@ static SOURCES: LazyLock<[PaletteSource; 2]> = LazyLock::new(|| {
 });
 
 pub(super) fn resolve(hues: [i32; 2]) -> (SceneIr, [Rgba; 2], [Vec<[Style; 2]>; 2]) {
-    let [wide, narrow] =
-        std::array::from_fn(|index| resolve_at(hues, &SOURCES[index], VIEWPORTS[index]));
+    let (wide, narrow) = PAINT_WORKERS.install(|| {
+        rayon::join(
+            || resolve_at(hues, &SOURCES[0], VIEWPORTS[0]),
+            || resolve_at(hues, &SOURCES[1], VIEWPORTS[1]),
+        )
+    });
     (wide.0, wide.1, [wide.2, narrow.2])
 }
 
