@@ -11,3 +11,4 @@ fi
 
 python3 "$root/fixtures/neon-glass/build.py" "$tools"
 python3 "$root/fixtures/toolbar/build.py" toolbar chroma-field
+python3 "$root/fixtures/keyhandoff/build.py" "$tools"

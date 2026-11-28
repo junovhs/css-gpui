@@ -1,0 +1,9 @@
+<svg class="sheet-wash" width="400" height="160" viewBox="0 0 400 160" aria-hidden="true">
+  <defs>
+    <radialGradient id="sheet-wash" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1" gradientTransform="translate(400 0) scale(420 220)">
+      <stop offset="0" stop-color="#d8d1ff" stop-opacity=".07"/>
+      <stop offset=".7" stop-color="#d8d1ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="400" height="160" fill="url(#sheet-wash)"/>
+</svg>

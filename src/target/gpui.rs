@@ -325,6 +325,11 @@ fn emit_child(
     if positioned_text {
         method("whitespace_nowrap()");
     }
+    match node.paint.effects.get("white-space").map(String::as_str) {
+        Some("nowrap") => method("whitespace_nowrap()"),
+        Some("normal") => method("whitespace_normal()"),
+        _ => {}
+    }
     if let Some(color) = &node.paint.background_color {
         emit_color(
             node,
@@ -363,6 +368,14 @@ fn emit_child(
     }
     if let Some(radius) = node.paint.border_radius {
         method(&format!("rounded(gpui::px({radius:?}))"));
+    }
+    if node
+        .paint
+        .effects
+        .get("text-decoration")
+        .is_some_and(|value| value == "line-through")
+    {
+        method("line_through()");
     }
     if node.paint.cursor == Some(Cursor::Pointer) {
         method("cursor_pointer()");
@@ -549,8 +562,18 @@ fn native_text(
         && value != 0.0
         && !text.is_empty()
     {
-        // A single ASCII word has no wrapping, bidi, or grapheme boundary rules.
-        if text.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        // An ASCII word, or explicitly unwrappable ASCII words, need no
+        // line-break, bidi, or grapheme-boundary handling in SceneSpacedText.
+        let ascii_word = |word: &str| {
+            !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        };
+        let nowrap = std::iter::successors(Some(node), |node| {
+            let parent = node.parent_id.as_deref()?;
+            context.scene.nodes.iter().find(|node| node.id == parent)
+        })
+        .find_map(|node| node.paint.effects.get("white-space"))
+        .is_some_and(|value| value == "nowrap");
+        if ascii_word(text) || (nowrap && text.split(' ').all(ascii_word)) {
             context.uses_letter_spacing = true;
             return format!("SceneSpacedText {{ text: {text:?}, spacing: {value:?} }}");
         }

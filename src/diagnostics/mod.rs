@@ -486,6 +486,8 @@ const KNOWN_PROPERTIES: &[&str] = &[
     "line-height",
     "text-align",
     "letter-spacing",
+    "text-decoration",
+    "white-space",
 ];
 
 fn is_known_property(property: &str) -> bool {
@@ -534,6 +536,14 @@ fn unsupported_value_message(property: &str, value: &str) -> Option<String> {
         "letter-spacing" if !supports_letter_spacing(value) => Some(format!(
             "letter-spacing: '{value}' is not supported; expected normal or a length in px, em, or rem"
         )),
+        "text-decoration" if !matches!(value, "line-through" | "none") => {
+            Some(format!(
+                "text-decoration: '{value}' is not supported; expected line-through or none"
+            ))
+        }
+        "white-space" if !matches!(value, "normal" | "nowrap") => {
+            Some(format!("white-space: '{value}' is not supported; expected normal or nowrap"))
+        }
         "justify-content" => match value {
             "center" | "space-between" | "normal" | "flex-start" => None,
             _ => Some(format!(

@@ -255,7 +255,9 @@ pub(super) fn apply_with_lengths(
         | "mask-clip"
         | "mask-composite"
         | "mask-repeat"
-        | "mix-blend-mode" => {
+        | "mix-blend-mode"
+        | "text-decoration"
+        | "white-space" => {
             style
                 .paint_effects
                 .insert(property.to_owned(), value.to_owned());

@@ -1,0 +1,12 @@
+<svg class="pearl-wash" width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+  <defs>
+    <linearGradient id="pearl-wash" gradientUnits="userSpaceOnUse" x1="-2.4534" y1="5.2607" x2="26.4534" y2="18.7393">
+      <stop offset="0" stop-color="#ddd5ff"/>
+      <stop offset=".24" stop-color="#c4ece6"/>
+      <stop offset=".48" stop-color="#f4d4e8"/>
+      <stop offset=".72" stop-color="#d3cdff"/>
+      <stop offset="1" stop-color="#cbeeee"/>
+    </linearGradient>
+  </defs>
+  <rect width="24" height="24" rx="7" fill="url(#pearl-wash)"/>
+</svg>

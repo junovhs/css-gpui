@@ -2,6 +2,43 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+use css_gpui::{
+    SceneSourceGraph, diagnostics, extractor, layout, resolver,
+    target::{Capability, TargetEmitter, gpui::GpuiTarget},
+};
+
+#[test]
+fn strict_typography_supports_unwrapped_tracked_words_and_line_through() {
+    let html = "<main><section class='heading'><h2>Use a key in code</h2></section><p>old value</p></main>";
+    let css = "main { font-size: 20px; font-family: Geist; font-weight: 400; color: #fff; }
+        h2 { letter-spacing: -.035em; }
+        p { text-decoration: line-through; }";
+    let compile = |extra| {
+        let graph = SceneSourceGraph::from_strings("text", html, &format!("{css}{extra}")).unwrap();
+        let resolved = resolver::resolve_scene(&graph).unwrap();
+        assert!(diagnostics::analyze_resolved(&graph, &resolved).is_empty());
+        let scene = extractor::extract_ir(&layout::compute_layout(&resolved), &graph).unwrap();
+        GpuiTarget.emit(&scene)
+    };
+
+    let wrapped = compile("");
+    assert_eq!(
+        wrapped.declared_loss[0].capability,
+        Capability::LetterSpacing
+    );
+    let unwrapped = compile(".heading { white-space: nowrap; }");
+    assert!(unwrapped.declared_loss.is_empty());
+    assert!(unwrapped.artifact.contains(".whitespace_nowrap()"));
+    assert!(
+        unwrapped
+            .artifact
+            .contains("text: \"Use a key in code\", spacing: -0.7")
+    );
+    assert!(unwrapped.artifact.contains(".line_through()"));
+    let reset = compile(".heading { white-space: nowrap; } h2 { white-space: normal; }");
+    assert_eq!(reset.declared_loss[0].capability, Capability::LetterSpacing);
+}
+
 fn run_example(example: &str, options: &[&str], html: &Path, css: &Path) -> Output {
     Command::new(env!("CARGO"))
         .args(["run", "--quiet", "--locked", "--example", example, "--"])

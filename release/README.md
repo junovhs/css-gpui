@@ -1,6 +1,6 @@
 # CSS to GPUI on Linux
 
-[Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) leads this source release candidate. See [Simey’s profile](https://codepen.io/simeydotme) and the [Pen’s source notice and asset provenance](../fixtures/neon-glass/README.md). Chroma Field is an original color palette study with a CSS-controlled preview surround. The toolbar is a compact example of the strict generator flow.
+[Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) leads this source release candidate. See [Simey’s profile](https://codepen.io/simeydotme) and the [Pen’s source notice and asset provenance](../fixtures/neon-glass/README.md). Code Sheet adapts one real KeyHandoff screen into a standalone sample. Chroma Field is an original color palette study with a CSS-controlled preview surround. The toolbar is a compact example of the strict generator flow.
 
 ## Set up once
 
@@ -29,6 +29,7 @@ sh release/build.sh
 | Sample | Readable generated Rust | Launch from the package root |
 | --- | --- | --- |
 | [Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) | `target/neon-glass/generated/` has stage and overlay modules at 390 and 1100 logical pixels | `./target/neon-glass/neon-glass` |
+| [Code Sheet, adapted from KeyHandoff](../fixtures/keyhandoff/README.md) | `target/keyhandoff/generated/ready.rs` and `copied.rs` | `./target/keyhandoff/code-sheet` |
 | [Chroma Field](../fixtures/chroma-field/source.css) | `target/chroma-field/generated.rs` | `./target/chroma-field/chroma-field` |
 | [Toolbar](../fixtures/toolbar/source.css) | `target/toolbar/generated.rs` | `./target/toolbar/debug/css-gpui-toolbar-host` |
 
@@ -36,9 +37,11 @@ Build fetches Neon Glass’s linked stylesheets, images and font subsets and ver
 
 Chroma Field and the toolbar go through the strict generator, which reports unsupported CSS at its source location. In [Chroma Field’s CSS](../fixtures/chroma-field/source.css), change `background-color: #414943;` in the `.preview:has(#after-dark:checked)` rule to `background-color: #384c60;`. Run Build, launch Chroma Field and select **After dark** to see the new surround. Click either option or use Tab and the arrow keys. The option state and background change are generated from the HTML radio group and CSS.
 
+Code Sheet also goes through the strict generator. The build uses an HTML export of the original React component with synthetic data and a prepared stylesheet for its fixed desktop viewport. Click the command or press Tab then Enter to copy it. The host shows the checkmark and closes the sample on **Done**. [Source, credits, and independent browser comparison](../fixtures/keyhandoff/README.md)
+
 On a Wayland desktop, use `env -u WAYLAND_DISPLAY ./target/neon-glass/neon-glass` to select XWayland for Neon Glass.
 
-You can run all three executables offline from another directory by passing their absolute paths. They use the local display, system libraries and Vulkan driver. Neon Glass embeds its compiled scene inputs and verified assets. The apps launch without a browser, model credentials or build environment variables.
+You can run the executables offline from another directory by passing their absolute paths. They use the local display, system libraries and Vulkan driver. Neon Glass embeds its compiled scene inputs and verified assets. The apps launch without a browser, model credentials or build environment variables.
 
 Build also leaves the compiler at `target/toolbar/compiler/debug/examples/generate_gpui`. To run the strict converter directly:
 

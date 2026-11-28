@@ -1,0 +1,111 @@
+/* Adapted from KeyHandoff src/styles.css and src/tokens.css.
+   Copyright 2026 Spencer Nunamaker. See NOTICE and LICENSE-APACHE.
+   This standalone sheet is sized to the original 400px desktop window. */
+:root {
+  --ground: #000;
+  --surface: #0a0a0b;
+  --raised: #131315;
+  --line: #ffffff14;
+  --line-strong: #ffffff24;
+  --text: #fff;
+  --text-2: #a1a1a1;
+  --text-3: #8a8a8a;
+  --accent-ink: #d8d1ff;
+  --on-pearl: #0d0b14;
+  --font: "Geist";
+  --mono: "Geist Mono";
+  --sheet-width: 400px;
+  --sheet-height: 552px;
+  --gutter: 20px;
+  --step-padding: 14px;
+  --step-stroke: 1px;
+  --step-gap: 12px;
+  --badge-size: 24px;
+  --done-height: 40px;
+}
+
+* { box-sizing: border-box; }
+.sheet {
+  position: relative;
+  width: var(--sheet-width);
+  height: var(--sheet-height);
+  background: var(--ground);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.45;
+  padding: 12px var(--gutter) var(--gutter);
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.sheet-wash { position: absolute; top: 0; left: 0; }
+.center-text { display: flex; flex-direction: column; align-items: center; gap: 4px; text-align: center; }
+.title { margin: 0; font-size: 20px; line-height: 1.2; font-weight: 600; letter-spacing: -.035em; white-space: nowrap; }
+.help { margin: 0; font-size: 12.5px; color: var(--text-3); }
+.mono { font-family: var(--mono); }
+
+.pic-steps { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.pic-steps li { display: flex; gap: var(--step-gap); padding: var(--step-padding); border: var(--step-stroke) solid var(--line); border-radius: 12px; }
+.pic-n {
+  position: relative;
+  width: var(--badge-size);
+  height: var(--badge-size);
+  color: var(--on-pearl);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+.pearl-wash { position: absolute; top: 0; left: 0; }
+.pic-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  width: calc(var(--sheet-width) - 2 * (var(--gutter) + var(--step-padding) + var(--step-stroke)) - var(--step-gap) - var(--badge-size));
+}
+.pic-head { display: flex; align-items: center; gap: 8px; font-size: 13.5px; font-weight: 500; }
+.pic-head svg { color: var(--accent-ink); width: 18px; height: 18px; }
+.diff { display: flex; flex-direction: column; font-size: 11.5px; border-radius: 8px; border: 1px solid var(--line); }
+.diff span { padding: 5px 10px; }
+.diff .del { color: var(--text-3); text-decoration: line-through; background: var(--surface); }
+.diff .add { color: var(--text); background-color: #d8d1ff14; }
+.cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--raised);
+  border: 1px solid var(--line-strong);
+  text-align: left;
+  cursor: pointer;
+}
+.cmd:hover { border-color: #ffffff3d; }
+.cmd svg { color: var(--text-2); }
+
+.btn {
+  position: absolute;
+  left: var(--gutter);
+  top: calc(var(--sheet-height) - var(--gutter) - var(--done-height));
+  width: calc(var(--sheet-width) - 2 * var(--gutter));
+  height: var(--done-height);
+  padding: 0 18px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-weight: 500;
+  font-size: 14px;
+  letter-spacing: -.01em;
+  cursor: pointer;
+}
+.btn.secondary { border: 1px solid var(--line-strong); color: var(--text); }
+.btn.secondary:hover { background: #ffffff0d; border-color: #ffffff38; }
+.cmd:focus, .btn:focus { border-color: var(--accent-ink); }
