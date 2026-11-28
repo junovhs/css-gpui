@@ -16,11 +16,11 @@ I’m building CSS to GPUI so I can design a component in HTML and CSS and end u
 Original Pen: https://codepen.io/simeydotme/pen/PwwYZOe
 Simey on CodePen: https://codepen.io/simeydotme
 
-In the native window, right-click to move the menu and see the glass over a different part of the background. Build uses Chromium to measure the Pen and verifies its external inputs. The native host handles positioning, hover, selection, and dismissal, and uses a specialized glass and glow compositor. The search field is a static preview.
+In the native window, right-click to move the menu and see the glass over a different part of the background. Build derives the layout from the Pen’s HTML and CSS and verifies its linked stylesheet, image, and font inputs. The native host handles positioning, hover, selection, and dismissal, and uses a specialized glass and glow compositor. The search field is a static preview.
 
 If you want to try the strict compiler path, start with Chroma Field. Change the After dark surround in its CSS from #414943 to #384c60, run sh release/build.sh, and open the native app. Selecting After dark shows the new color, and you can read the result in target/chroma-field/generated.rs. The radio-driven color comes from the source HTML and CSS. Strict mode accepts a bounded subset and reports unsupported CSS at the source.
 
-The source candidate targets x86-64 Linux with X11 or XWayland and Vulkan. Setup and Build fetch dependencies. The built GPUI apps run offline with Chromium closed, and the build needs no model credentials. The project code is MIT-licensed.
+The source candidate targets x86-64 Linux with X11 or XWayland and Vulkan. Setup and Build fetch dependencies and run without a browser or model credentials. The built GPUI apps run offline. The project code is MIT-licensed.
 
 Linux build guide: https://github.com/junovhs/css-gpui/blob/main/release/README.md
 
@@ -54,4 +54,4 @@ If you’re here for the compiler, try Chroma Field. It’s a small palette stud
 
 ## Founder review
 
-The Show HN submission URL resolves to the public repository. The Linux build guide in the draft will resolve after the candidate reaches public main. Use the verified local source archive and gallery for review now. The Pen’s code notice ships with the archive. Its image, font, and shared stylesheet dependencies are fetched and verified at build time. Rights for separate public redistribution of Neon’s embedded assets and review media still need review. [Asset provenance](../../fixtures/neon-glass/README.md) · [Show HN guidelines](https://news.ycombinator.com/showhn.html) · [Product Hunt launch fields](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page)
+These drafts are for local review. Neon’s hover and hue response are still under review. The existing gallery predates browser-free Build. The Pen’s code notice ships with the source archive. Its image, font, and shared stylesheet dependencies are fetched and verified at build time. Rights for separate public redistribution of Neon’s embedded assets and review media still need review. [Asset provenance](../../fixtures/neon-glass/README.md) · [Show HN guidelines](https://news.ycombinator.com/showhn.html) · [Product Hunt launch fields](https://help.producthunt.com/en/articles/17834537-4-build-your-product-page)

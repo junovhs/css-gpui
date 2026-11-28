@@ -1,16 +1,16 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { resolve } from 'node:path';
+import { basename, resolve } from 'node:path';
+import { fetchResource, fetchSharedCss, imageUrls, sha256, sharedCssUrl } from './assets.mjs';
 
 const [playwrightRoot, outputPath, ...flags] = process.argv.slice(2);
-const localBuild = flags.includes('--build');
-const nativeFonts = localBuild || flags.includes('--native');
-const recordEffects = !localBuild && (flags.includes('--effects') || nativeFonts);
+const geometryOnly = flags.includes('--geometry-only');
+const recordStartup = flags.includes('--startup');
+const recordEffects = flags.includes('--effects') || recordStartup;
 assert(playwrightRoot && outputPath &&
-    (localBuild ? flags.length === 1 : flags.every((flag) => ['--effects', '--native'].includes(flag))),
-    'Usage: node capture.mjs <Playwright installation directory> <output directory> [--effects|--native|--build]');
+    (geometryOnly ? flags.length === 1 : flags.every((flag) => ['--effects', '--startup'].includes(flag))),
+    'Usage: node capture.mjs <Playwright installation directory> <output directory> [--effects|--startup|--geometry-only]');
 const require = createRequire(resolve(playwrightRoot, 'package.json'));
 const { chromium } = require('playwright');
 assert.equal(require('playwright/package.json').version, '1.60.0');
@@ -21,33 +21,13 @@ const readFixture = (name) => readFile(new URL(name, import.meta.url));
 const reference = JSON.parse(await readFixture('reference.json'));
 const source = Buffer.from((await readFixture('source.html')).toString('utf8').replaceAll('\r\n', '\n'));
 const pageUrl = 'http://neon-glass.test/';
-const normalizeUrl = 'https://public.codepenassets.com/css/normalize-5.0.0.min.css';
-const sharedCssUrl = 'https://codepen.io/simeydotme/pen/jEOaeNd/63809857734821de257097bf620e7121.css';
-const sharedFrameUrl = sharedCssUrl.replace('codepen.io/simeydotme/pen/', 'cdpn.io/simeydotme/fullpage/');
-const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
-
-if (!localBuild) assert.equal(sha256(source), reference.sourceSha256, 'Pen source SHA-256');
+if (!geometryOnly) assert.equal(sha256(source), reference.sourceSha256, 'Pen source SHA-256');
 
 const resources = new Map();
-async function fetchResource(url) {
-    const expected = reference.assets[url];
-    assert(expected, 'Unpinned resource: ' + url);
-    const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
-    assert(response.ok, url + ' returned HTTP ' + response.status);
-    const body = Buffer.from(await response.arrayBuffer());
-    assert.equal(sha256(body), expected, url);
-    return { body, contentType: response.headers.get('content-type') };
-}
-
 async function serveResource(url) {
     if (url === pageUrl) return { body: source, contentType: 'text/html; charset=utf-8' };
     if (url === sharedCssUrl) {
-        const { body } = await fetchResource(sharedFrameUrl);
-        const frame = body.toString('utf8').match(/srcdoc="([^"]+)"/)?.[1];
-        const css = frame?.match(/<style>([\s\S]*?)<\/style>/)?.[1];
-        assert(css, 'Shared Pen stylesheet is missing from the renderer');
-        // The full-page renderer exposes this Pen as HTML containing a CSS block.
-        return { body: css.replace(/&(quot|amp);/g, (_, name) => name === 'quot' ? '"' : '&'), contentType: 'text/css; charset=utf-8' };
+        return { body: await fetchSharedCss(), contentType: 'text/css; charset=utf-8' };
     }
     return fetchResource(url);
 }
@@ -191,12 +171,12 @@ try {
             };
         });
         geometry.push({ ...viewport, boxes, rows, footer });
-        if (localBuild) {
+        if (geometryOnly) {
             await context.close();
             continue;
         }
         const menu = page.locator('#menu');
-        if (nativeFonts) {
+        if (recordStartup) {
             await settle(page);
             await page.screenshot({
                 path: resolve(output, `chromium-startup-${viewport.width}-shift0.png`),
@@ -295,35 +275,16 @@ try {
     assert.deepEqual(errors, []);
     const chromiumVersion = browser.version();
     assert.equal(chromiumVersion, reference.chromium, 'Chromium version');
-    const shared = (await resources.get(sharedCssUrl)).body;
-    const normalize = (await resources.get(normalizeUrl)).body;
-    await writeFile(resolve(output, 'shared.css'), shared);
-    await writeFile(resolve(output, 'linked.css'), Buffer.concat([normalize, Buffer.from('\n'), Buffer.from(shared)]));
     await writeFile(resolve(output, 'geometry.json'), JSON.stringify(geometry, null, 2) + '\n');
-    if (recordEffects || localBuild) {
-        for (const file of ['abstract-light.jpg', 'noise-base.png']) {
-            const url = 'https://assets.codepen.io/13471/' + file;
-            const { body } = localBuild && !resources.has(url)
-                ? await fetchResource(url) : await resources.get(url);
-            await writeFile(resolve(output, file), body);
-        }
-    }
     if (recordEffects) {
+        for (const url of imageUrls) {
+            const { body } = await resources.get(url);
+            await writeFile(resolve(output, basename(url)), body);
+        }
         await writeFile(resolve(output, 'effects.json'), JSON.stringify(effects, null, 2) + '\n');
     }
-    if (nativeFonts) {
-        assert.equal(require('wawoff2/package.json').version, '2.0.1');
-        const { decompress } = require('wawoff2');
-        const fonts = resolve(output, 'fonts');
-        await mkdir(fonts, { recursive: true });
-        for (const url of Object.keys(reference.assets).filter((url) => url.endsWith('.woff2'))) {
-            const { body } = resources.has(url) ? await resources.get(url) : await fetchResource(url);
-            const file = url.split('/').at(-1).replace(/\.woff2$/, '.ttf');
-            await writeFile(resolve(fonts, file), await decompress(body));
-        }
-    }
-    if (localBuild) {
-        console.log('Measured the local Neon Glass source and prepared verified build assets.');
+    if (geometryOnly) {
+        console.log('Captured comparison geometry for the checked-out Neon Glass source.');
     } else {
         await writeFile(resolve(output, 'frames.json'), JSON.stringify({
             platform: process.platform, chromium: chromiumVersion, sourceSha256: sha256(source), frames,

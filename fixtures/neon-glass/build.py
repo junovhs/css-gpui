@@ -14,22 +14,22 @@ FIXTURE = Path(__file__).resolve().parent
 ROOT = FIXTURE.parents[1]
 
 
-def build(playwright_root):
+def build(tools):
     output = ROOT / "target" / "neon-glass"
     output.mkdir(parents=True, exist_ok=True)
     with (output / ".build.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         with tempfile.TemporaryDirectory(prefix="build-", dir=output) as directory:
-            build_menu(playwright_root, output, Path(directory))
+            build_menu(tools, output, Path(directory))
 
     print(f"Generated Rust: {output / 'generated'}")
     print(f"Native executable: {output / 'neon-glass'}")
 
 
-def build_menu(playwright_root, output, staging):
-    capture = staging / "capture"
+def build_menu(tools, output, staging):
+    assets = staging / "assets"
     subprocess.run(
-        ["node", FIXTURE / "capture.mjs", playwright_root, capture, "--build"],
+        ["node", FIXTURE / "assets.mjs", tools, assets],
         check=True,
     )
 
@@ -40,7 +40,7 @@ def build_menu(playwright_root, output, staging):
          "--example", "menu", "--manifest-path", FIXTURE / "native" / "Cargo.toml",
          "--target-dir", output / "cargo", "--message-format=json-render-diagnostics"],
         cwd=ROOT,
-        env={**environ, "NEON_GLASS_REFERENCE": str(capture)},
+        env={**environ, "NEON_GLASS_ASSETS": str(assets)},
         stdout=subprocess.PIPE,
         text=True,
         check=True,
@@ -73,9 +73,9 @@ def build_menu(playwright_root, output, staging):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("playwright_root", type=Path, help="directory containing the pinned Node dependencies")
+    parser.add_argument("tools", type=Path, help="directory containing the pinned WOFF2 tools")
     arguments = parser.parse_args()
     try:
-        build(arguments.playwright_root.resolve())
+        build(arguments.tools.resolve())
     except subprocess.CalledProcessError as error:
         raise SystemExit(error.returncode)

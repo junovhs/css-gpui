@@ -55,19 +55,5 @@
       "file": "390-lower-right-closed.png",
       "sha256": "644aeba4f19794f653d3b1c2235337be24b287599609455f2238730b32e6a0ec"
     }
-  ],
-  "assets": {
-    "https://cdpn.io/simeydotme/fullpage/jEOaeNd/63809857734821de257097bf620e7121.css": "572866adfe72f3d6497a3eb8651fae4bb5f96765664b3ea7058c35e193648904",
-    "https://public.codepenassets.com/css/normalize-5.0.0.min.css": "b76ffbb2665f82b493e054b50d3d1bb3f2a8b4233be1795ca9937956eef196bc",
-    "https://assets.codepen.io/13471/noise-base.png": "807e4bceeebe049d6424d4ff852af58ca87f4c453345b3bfffde14760b991e23",
-    "https://assets.codepen.io/13471/abstract-light.jpg": "915bc5184ef547807cd3b80c32f6327849ffc561d8429583fec729feb5bf32ff",
-    "https://fonts.bunny.net/css?family=amaranth:400,400i,700,700i|asap-condensed:200,300i,400,400i,600,600i,700,700i,900,900i|asap:200,300i,400,400i,500,500i,600,600i,700,700i,900,900i|kode-mono:400,500,600,700": "5b770eec0a2eb87c481accd36432163e61119aad9876cfd208ce38808b356e91",
-    "https://fonts.bunny.net/css?family=amaranth:400,400i,700,700i|asap-condensed:200,300i,400,400i,600,700,900|m-plus-1-code:400,500,600,700": "3f968978ed05f27a023a95a3f767add15ba099b342ba0dbc5665e05bfb2049c5",
-    "https://fonts.bunny.net/amaranth/files/amaranth-latin-700-normal.woff2": "85a0573e9ddd9b10de68c0cf4a81380ed73736ad1f3c889adaba982c193f2c85",
-    "https://fonts.bunny.net/asap-condensed/files/asap-condensed-latin-400-normal.woff2": "0b53a0384c9984f54ec96723065c7ee69d8127dd890f7ee13f2df48249061bcd",
-    "https://fonts.bunny.net/amaranth/files/amaranth-latin-400-italic.woff2": "d124dd95307ee85aad02d4ef5500b9b83b2af7faaf48c077ccf35725e911c3e0",
-    "https://fonts.bunny.net/asap/files/asap-latin-400-normal.woff2": "ae28ffbd36f815b3e7e3f095fd8c13e5acfba9f1349b74260d5ed44ab75e0d43",
-    "https://fonts.bunny.net/asap/files/asap-latin-200-normal.woff2": "e9940f244edfd0795fd92ea7d7bf8615ca099499b735f7e6acb5b2d2f02def3b",
-    "https://fonts.bunny.net/asap/files/asap-latin-300-italic.woff2": "59c77b285868bbd1dc760eaa46a2e3e3c608236d7fb69cc26d0fc1d419d90850"
-  }
+  ]
 }

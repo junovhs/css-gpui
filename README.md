@@ -46,7 +46,7 @@ On Linux with X11 or XWayland, edit [the toolbar CSS](fixtures/toolbar/source.cs
 
 ## Build the standalone Neon Glass menu
 
-On Linux with X11 or XWayland, edit the CSS in [the Neon Glass Pen](fixtures/neon-glass/source.html) and run `python3 fixtures/neon-glass/build.py "$browser"`. See the [Neon Glass build instructions](fixtures/neon-glass/README.md#build-the-local-menu-on-linux) to set up the pinned browser tools and find the generated Rust and executable.
+On Linux with X11 or XWayland, run `sh release/setup.sh` once. Edit the CSS in the Neon Glass Pen and run `sh release/build.sh` to generate Rust and compile the standalone GPUI samples. Setup and Build run without a browser. [Editable Pen source](fixtures/neon-glass/source.html) · [Linux build instructions and outputs](release/README.md)
 
 ## Play the Backrooms source preview
 

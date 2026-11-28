@@ -1,20 +1,51 @@
-# Neon Glass browser reference
+# Neon Glass
 
 [Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) is available from [Simey’s CodePen profile](https://codepen.io/simeydotme). On 2026-11-27 this fixture extracted the inner document from the [CodePen full-page renderer](https://cdpn.io/simeydotme/fullpage/PwwYZOe), with CodePen chrome references and trailing whitespace removed. The remaining markup, compiled CSS and script came from that renderer. The source hash uses LF line endings.
 
-[CodePen licenses public Pens under MIT](https://blog.codepen.io/docs/pens/licensing/). The notice for the vendored Pen code appears below. The dependency URLs and SHA-256 hashes are in [reference.json](reference.json).
+[CodePen licenses public Pens under MIT](https://blog.codepen.io/docs/pens/licensing/). The notice for the vendored Pen code appears below. [Dependency URLs and SHA-256 hashes](assets.json)
 
 | Input | Provenance and redistribution |
 | --- | --- |
-| Shared UI CSS | Simey's [template css 2025 render](https://cdpn.io/simeydotme/fullpage/jEOaeNd/63809857734821de257097bf620e7121) provides the stylesheet referenced by the original Pen. The replay extracts and downloads it locally. Its separate publication and license status are unverified. |
+| Shared UI CSS | Simey's [template css 2025 render](https://cdpn.io/simeydotme/fullpage/jEOaeNd/63809857734821de257097bf620e7121) provides the stylesheet referenced by the original Pen. The asset tool downloads the pinned response and extracts the embedded CSS as text. Its separate publication and license status are unverified. |
 | Normalize 5.0.0 | CodePen CDN copy of [Normalize.css, MIT](https://github.com/necolas/normalize.css/blob/5.0.0/LICENSE.md), by Nicolas Gallagher and Jonathan Neal. |
 | Noise mask and abstract light backdrop | `noise-base.png` and `abstract-light.jpg` are served from CodePen asset account 13471. The asset URLs identify the hosting account. Image authorship and independent redistribution terms are unverified. |
 | Fonts | The Pen and template import Bunny Fonts stylesheets. Amaranth, Asap and Asap Condensed WOFF2 files actually loaded during capture are pinned. The stylesheets also declare Kode Mono and M PLUS 1 Code. Check the family license and retain required notices when redistributing. [Bunny Fonts licensing FAQ](https://fonts.bunny.net/faq) |
 | SVG | The Pen supplies inline paths for search, calendar, calculator, messages, profile and billing, plus Twitter and GitHub marks in its attribution links. The Pen supplies the path data without a separate icon-set credit. Brand marks retain their respective ownership. |
 
-## Reproduce the frames
+## Build the local menu on Linux
 
-From the repository root on Windows with Node.js 24 and network access, run:
+Follow the Linux setup guide, then edit the CSS inside `source.html`. Setup and Build run without a browser. Build verifies fetched inputs, decodes the pinned WOFF2 fonts with wawoff2, and compiles the edited Pen and linked CSS. [Linux setup guide](../../release/README.md#set-up-once) · [Editable Pen source](source.html) · [wawoff2](https://github.com/fontello/wawoff2)
+
+```sh
+sh release/setup.sh
+sh release/build.sh
+./target/neon-glass/neon-glass
+```
+
+Build writes the stage and overlay Rust for both viewport sizes under `target/neon-glass/generated/`. Pass `0 --narrow` to run at 390 × 844. The executable embeds its compiled scene and assets and runs offline. Keep the executable and its embedded third-party assets for local use under the provenance terms above.
+
+Right-click outside the menu to move or open it, move over a row to highlight it, and left-click outside to close it. Click or drag either footer slider, or use Tab and the arrow, Home and End keys. Randomize changes both hues. The host feeds hue values into the CSS resolver and repaints the backdrop, glass, glow and row fills. Each launch starts at the authored defaults of 255 and 222. Hue changes last for the current run.
+
+## Run the standalone menu on Windows
+
+From the repository root with Rust 1.95.0 and Node.js 24, prepare the verified build assets and run the demo. Pass `-- 90` to start with the shifted backdrop.
+
+```powershell
+$tools = Join-Path $env:TEMP 'css-gpui-neon-tools'
+$assets = Join-Path $env:TEMP 'css-gpui-neon-assets'
+New-Item -ItemType Directory -Force $tools
+Copy-Item release/package.json, release/package-lock.json $tools
+npm.cmd ci --include=dev --prefix $tools --ignore-scripts --no-audit --no-fund
+node fixtures/neon-glass/assets.mjs $tools $assets
+$env:NEON_GLASS_ASSETS = $assets
+cargo +1.95.0 run --locked --manifest-path fixtures/neon-glass/native/Cargo.toml --features interactive --example menu
+```
+
+The stage uses normal-width Asap on Windows because GPUI's DirectWrite font lookup requests normal stretch. The menu uses the pinned Asap face. The search field is a static preview and the native compositor approximates the flash and filter animation.
+
+## Reproduce the Chromium comparison frames
+
+The browser comparison is optional and runs from a full repository checkout. On Windows with Node.js 24 and network access, run these commands.
 
 ```powershell
 $browser = Join-Path $env:TEMP 'css-gpui-neon-browser'
@@ -24,7 +55,7 @@ node "$browser/node_modules/playwright/cli.js" install chromium
 node fixtures/neon-glass/capture.mjs $browser $frames
 ```
 
-The capture verifies the Pen, the shared stylesheet render, and each requested asset before use. It saves 12 full-viewport PNGs, a frame manifest, the measured menu geometry, and the linked CSS to the output directory. On the recorded Windows configuration, open and closed frames use exact PNG hashes. Hover frames also allow a three-level RGB channel tolerance on a 20 × 20 pixel sample grid. Repeated captures showed differences of up to two levels per channel in hover frames. Other platforms can replay the interactions and check input hashes, Chromium version and placement.
+The capture verifies the Pen, the shared stylesheet render, and each requested asset before use. It saves 12 full-viewport PNGs, a frame manifest, and the measured menu geometry to the comparison directory. On the recorded Windows configuration, open and closed frames use exact PNG hashes. Hover frames also allow a three-level RGB channel tolerance on a 20 × 20 pixel sample grid. Repeated captures showed differences of up to two levels per channel in hover frames. Other platforms can replay the interactions and check input hashes, Chromium version and placement.
 
 The harness sets device scale to 1 and seeds both saved hues to the CSS defaults of 255 and 222. The original JavaScript otherwise chooses random hues on a fresh load. Each case waits for fonts and animations to settle. Filenames are `<width>-<position>-<state>.png`.
 
@@ -37,11 +68,11 @@ At each width the two clicks place the menu over different areas of the same cen
 
 ## Compare GPUI geometry
 
-With the browser replay output still available, run from the repository root:
+Set `NEON_GLASS_ASSETS` as in the Windows build instructions, then pass the captured geometry to the native test. Run these commands from the repository root. [Prepare build assets](#run-the-standalone-menu-on-windows)
 
 ```powershell
-$env:NEON_GLASS_REFERENCE = $frames
-cargo test --locked --manifest-path fixtures/neon-glass/native/Cargo.toml
+$env:NEON_GLASS_BROWSER_GEOMETRY = Join-Path $frames 'geometry.json'
+cargo +1.95.0 test --locked --features interactive --lib --manifest-path fixtures/neon-glass/native/Cargo.toml native_startup_bounds -- --nocapture
 ```
 
 The test compiles the pinned Pen and its linked CSS through Scene IR, checks deterministic Rust emission, and measures the generated GPUI elements in offscreen windows. It compares the panel, inner column, search container and input, first and last rows, and divider against Chromium within one logical pixel at each viewport.
@@ -49,12 +80,12 @@ The test compiles the pinned Pen and its linked CSS through Scene IR, checks det
 To emit the Rust with diagnostics for features beyond the current renderer:
 
 ```powershell
-cargo run --example generate_gpui -- --allow-loss --viewport 390x844 fixtures/neon-glass/source.html (Join-Path $frames 'linked.css')
+cargo +1.95.0 run --example generate_gpui -- --allow-loss --viewport 390x844 fixtures/neon-glass/source.html (Join-Path $assets 'linked.css')
 ```
 
 ## Compare the glass and glow
 
-Run the capture with `--effects` to record both placements, the stage without UI text, and the verified assets. Then run the native compositor comparison and its GPUI gesture test:
+Keep `NEON_GLASS_ASSETS` set. Run the capture with `--effects` to record both placements, the stage without UI text, and the pinned images for the comparison. Then run the native compositor comparison and its GPUI gesture test.
 
 ```powershell
 node fixtures/neon-glass/capture.mjs $browser $frames --effects
@@ -84,52 +115,12 @@ node fixtures/neon-glass/backdrop-reference.mjs $browser $env:NEON_BACKDROP_REFE
 cargo test --locked --test backdrop -- --include-ignored --nocapture
 ```
 
-## Run the standalone native menu
-
-### Build the local menu on Linux
-
-Install Python 3, Node.js 24 with npm, and the [Rust 1.95.0, X11 build libraries, and Vulkan runtime](../../release/README.md#set-up-once). From the repository root, set up the pinned browser tools once. Install the Chromium system libraries for your distribution if Playwright requests them.
-
-```sh
-browser="${TMPDIR:-/tmp}/css-gpui-neon-browser"
-npm install --prefix "$browser" --no-audit --no-fund --save-exact playwright@1.60.0 wawoff2@2.0.1
-node "$browser/node_modules/playwright/cli.js" install chromium
-```
-
-Edit the CSS inside [source.html](source.html), for example the text color in the `#menu` rule. Run Build from the repository root.
-
-```sh
-python3 fixtures/neon-glass/build.py "$browser"
-```
-
-Build measures the edited source with Chromium, verifies each fetched fixture dependency against [reference.json](reference.json), and compiles the existing GPUI menu. It writes the stage and overlay Rust for both viewport sizes under `target/neon-glass/generated/`. Run `target/neon-glass/neon-glass` on X11 or XWayland. The executable embeds its assets and runs without Chromium, model credentials, or the temporary capture directory. Build fetches dependencies over the network. Keep the executable and its embedded third-party assets for local use under the provenance terms above.
-
-The `--build` capture mode accepts local source edits and measures geometry. The standard reference capture commands still check the pinned source and replay the frozen screenshot protocol.
-
-### Run the reference build on Windows
-
-Prepare the verified assets and OpenType fonts, then build and run:
-
-```powershell
-npm.cmd install --prefix $browser --no-audit --no-fund --save-exact wawoff2@2.0.1
-node fixtures/neon-glass/capture.mjs $browser $frames --native
-$env:NEON_GLASS_REFERENCE = $frames
-cargo run --locked --manifest-path fixtures/neon-glass/native/Cargo.toml --features interactive --example menu
-```
-
-The build embeds the authored image and noise mask, the scene inputs and the pinned font subsets. The capture converts the verified WOFF2 bytes to OpenType using [wawoff2](https://github.com/fontello/wawoff2). The resulting executable runs with Chromium closed and with no capture directory or environment variable at runtime. Pass `-- 90` to start with the shifted backdrop. Right-click outside the menu to move or open it, move over a row to highlight it, and left-click outside to close it. Click or drag either footer slider, or use Tab and the arrow, Home and End keys. Randomize changes both hues. The native host feeds the hue values into the CSS resolver and repaints the backdrop, glass, glow and row fills.
-
-The native replay checks the generated Calculator bounds, viewport clamping, row hover and selection, the 200 ms selection reset, the 250 ms opacity transition, and the 500 ms close visibility delay. It exercises the two comparison backdrops and the narrow window. On Windows, the stage uses normal-width Asap because GPUI's DirectWrite font lookup requests normal stretch. The menu itself uses the pinned Asap face. The search field is a static preview and the native compositor approximates the flash and filter animation. Each native launch starts at the authored range defaults of 255 and 222. Hue changes last for the current run.
-
-```powershell
-cargo test --locked --manifest-path fixtures/neon-glass/native/Cargo.toml --features interactive --all-targets -- --include-ignored
-```
-
 ### Compare glass in the standalone Windows client
 
-After the native browser capture above, build the menu example and capture its actual client area on the original and +90 px backdrops. Use an interactive Windows desktop session.
+Record browser startup comparison frames separately, then build the menu example and capture its client area on the original and +90 px backdrops. Use an interactive Windows desktop session and set `NEON_GLASS_ASSETS` to the verified build assets.
 
 ```powershell
+node fixtures/neon-glass/capture.mjs $browser $frames --startup
 python -m pip install windows-capture==2.0.1 Pillow==10.4.0
 $manifest = 'fixtures/neon-glass/native/Cargo.toml'
 cargo build --locked --manifest-path $manifest --features interactive --example menu

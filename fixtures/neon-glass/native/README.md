@@ -3,11 +3,14 @@
 The Cargo build compiles the checked-out `source.html` and linked authored CSS at
 1100 × 760 and 390 × 844. Set `NEON_GLASS_ASSETS` to the directory of verified
 assets. It contains `linked.css`, `abstract-light.jpg`, `noise-base.png`, and the
-decompressed `fonts/*.ttf`. The asset hashes are pinned in
-[`reference.json`](../reference.json). The compiler writes its own
+decompressed `fonts/*.ttf`. The compiler writes its own
 `source-bounds-1100.json` and `source-bounds-390.json` into Cargo's `OUT_DIR`.
+[Pinned asset manifest](../assets.json)
 
 ```sh
+sh release/setup.sh
+export NEON_GLASS_ASSETS="$PWD/target/neon-glass/verified-assets"
+node fixtures/neon-glass/assets.mjs target/release-tools "$NEON_GLASS_ASSETS"
 cargo +1.95.0 build --locked --features interactive --example menu \
   --manifest-path fixtures/neon-glass/native/Cargo.toml \
   --target-dir target/neon-glass/cargo
@@ -25,13 +28,13 @@ read by tests only.
 
 ## Compare a source change
 
-Capture the browser oracle separately for the same checkout, then run the
+In a full repository checkout, capture the browser oracle separately for the same source, then run the
 native GPUI test. The test checks panel, search, separator, all menu rows, the
 footer, its heading and Randomize button, and both ranges against Chromium
-within 1 CSS pixel.
+within 1 CSS pixel. [Optional browser comparison setup](../README.md#reproduce-the-chromium-comparison-frames)
 
 ```sh
-node fixtures/neon-glass/capture.mjs "$PLAYWRIGHT_ROOT" "$BROWSER_ORACLE" --build
+node fixtures/neon-glass/capture.mjs "$PLAYWRIGHT_ROOT" "$BROWSER_ORACLE" --geometry-only
 NEON_GLASS_BROWSER_GEOMETRY="$BROWSER_ORACLE/geometry.json" \
   cargo +1.95.0 test --locked --features interactive --lib \
   --manifest-path fixtures/neon-glass/native/Cargo.toml \
