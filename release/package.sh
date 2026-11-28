@@ -18,4 +18,5 @@ git -C "$root" archive --format=tar.gz --prefix=css-gpui-linux-rc/ "$commit" -- 
     fixtures/neon-glass/build.py fixtures/neon-glass/native \
     fixtures/toolbar/build.py fixtures/toolbar/source.html \
     fixtures/toolbar/source.css fixtures/toolbar/native \
-    fixtures/chroma-field/source.html fixtures/chroma-field/source.css
+    fixtures/chroma-field/source.html fixtures/chroma-field/source.css \
+    fixtures/keyhandoff
