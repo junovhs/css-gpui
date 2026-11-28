@@ -11,7 +11,7 @@ pub struct ImagePixels<'a> {
 }
 
 impl ImagePixels<'_> {
-    fn valid(self) -> bool {
+    pub(super) fn valid(self) -> bool {
         self.width > 0
             && self.height > 0
             && (self.width as usize).checked_mul(self.height as usize) == Some(self.rgba.len())

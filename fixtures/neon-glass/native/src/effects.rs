@@ -5,8 +5,8 @@ use std::{error::Error, path::Path, sync::Arc};
 use css_gpui::{
     ir::{Position, SceneIr},
     paint::{
-        Backdrop, Background, BoxShadow, ImagePixels, Rect, background_image_urls, blur_radius,
-        composite_surface, rgba, rounded_coverage, stamp,
+        Backdrop, Background, BoxShadow, ImagePixels, LuminanceMask, Rect, background_image_urls,
+        blur_radius, composite_surface, rgba, rounded_coverage, stamp,
     },
 };
 use gpui::RenderImage;
@@ -36,12 +36,17 @@ impl Asset {
     }
 }
 
+struct MaskAsset {
+    url: String,
+    coverage: LuminanceMask,
+}
+
 /// Composites the CSS stage and glass using the current scene and panel offsets.
 pub struct GlassComposer {
     scene: SceneIr,
     panel_index: usize,
     photo: Arc<Asset>,
-    noise: Arc<Asset>,
+    noise: Arc<MaskAsset>,
     blur: f32,
     shadows: Vec<BoxShadow>,
 }
@@ -100,7 +105,11 @@ impl GlassComposer {
                 )
             })
             .ok_or("scene is missing the luminance mask")?;
-        let noise = Arc::new(Asset::load(noise_url, decode(noise_url)?));
+        let noise_image = Asset::load(noise_url, decode(noise_url)?);
+        let noise = Arc::new(MaskAsset {
+            coverage: LuminanceMask::new(noise_image.image()).ok_or("invalid luminance mask")?,
+            url: noise_image.url,
+        });
         Ok(Self::from_scene(scene, photo, noise)?)
     }
 
@@ -112,7 +121,7 @@ impl GlassComposer {
     fn from_scene(
         scene: SceneIr,
         photo: Arc<Asset>,
-        noise: Arc<Asset>,
+        noise: Arc<MaskAsset>,
     ) -> Result<Self, &'static str> {
         let (panel_index, blur) = scene
             .nodes
@@ -227,7 +236,7 @@ impl GlassComposer {
             panel,
             &self.scene,
             menu,
-            self.noise.image(),
+            &self.noise.coverage,
             &self.noise.url,
         )?;
         Ok(CompositedFrame {

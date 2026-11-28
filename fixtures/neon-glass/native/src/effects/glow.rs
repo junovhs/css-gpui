@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use css_gpui::{
     ir::{IrNode, Paint, SceneIr},
-    paint::{Backdrop, Background, ImagePixels, Rect, rounded_coverage, stamp},
+    paint::{Backdrop, Background, LuminanceMask, Rect, rounded_coverage, stamp},
 };
 
 type Declarations = BTreeMap<String, String>;
@@ -77,7 +77,7 @@ pub fn paint_glow(
     panel: Rect,
     scene: &SceneIr,
     menu: &IrNode,
-    noise: ImagePixels<'_>,
+    noise: &LuminanceMask,
     noise_url: &str,
 ) -> Result<usize, String> {
     let radius = menu.paint.border_radius.unwrap_or(0.0);
@@ -123,7 +123,7 @@ fn paint_group(
     parent: BoxBounds,
     parent_radius: f32,
     paint: &Paint,
-    noise: ImagePixels<'_>,
+    noise: &LuminanceMask,
     noise_url: &str,
 ) -> Result<(), String> {
     let bounds = parent.positioned(&paint.placement);
@@ -187,14 +187,18 @@ fn paint_group(
     let mask_size = length(&paint.effects, "mask-size", bounds.width)
         .unwrap_or(bounds.width)
         .max(1.0);
+    // The repeated image is positioned from the raster-aligned mask origin.
+    let mask_origin = (bounds.x.round(), bounds.y.round());
     let additive = paint
         .effects
         .get("mix-blend-mode")
         .is_some_and(|value| value == "plus-lighter");
     for y in 0..buffer.height {
         for x in 0..buffer.width {
-            let fx = buffer.x as f32 + x as f32 + 0.5 - bounds.x;
-            let fy = buffer.y as f32 + y as f32 + 0.5 - bounds.y;
+            let px = buffer.x as f32 + x as f32 + 0.5;
+            let py = buffer.y as f32 + y as f32 + 0.5;
+            let fx = px - bounds.x;
+            let fy = py - bounds.y;
             let mut color = blur_pixels.sample(x as i32, y as i32);
             let coverage = if box_ring {
                 ring_coverage(fx, fy, bounds, radius, border)
@@ -202,11 +206,7 @@ fn paint_group(
                 && (0.0..bounds.width).contains(&fx)
                 && (0.0..bounds.height).contains(&fy)
             {
-                let nx = (fx.rem_euclid(mask_size) / mask_size * noise.width as f32) as u32;
-                let ny = (fy.rem_euclid(mask_size) / mask_size * noise.height as f32) as u32;
-                let mask = noise.rgba
-                    [(ny.min(noise.height - 1) * noise.width + nx.min(noise.width - 1)) as usize];
-                luminance(mask) / 255.0 * (f32::from(mask[3]) / 255.0)
+                noise.sample_tiled(px - mask_origin.0, py - mask_origin.1, mask_size)
             } else if noise_mask {
                 0.0
             } else {
