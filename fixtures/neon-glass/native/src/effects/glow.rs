@@ -159,6 +159,7 @@ fn paint_group(
             placement: decoration.placement.clone(),
             decorations: Vec::new(),
             interaction: None,
+            radio_background: None,
         };
         paint_layer(
             &mut texture,
