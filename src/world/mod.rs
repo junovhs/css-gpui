@@ -12,7 +12,7 @@
 //! engine coordinates, simulation and presentation.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 use serde::Serialize;
 
@@ -20,16 +20,23 @@ use crate::{
     SceneSourceGraph, TraceSpan,
     layout::UsedBoxLayout,
     paint::{Gradient, layers, rgba},
+    projection::{
+        PlanarTransformOp, compose_planar_affine, parse_planar_transform_ops,
+        parse_standalone_rotate, parse_standalone_scale, parse_standalone_translate,
+        parse_transform_origin_2d,
+    },
     resolver::{
         self, ResolvedNode,
         values::{LengthContext, value_parts},
     },
+    source_graph::{ParsedKeyframesRule, is_keyframes_selector, parse_keyframes_rules},
+    transition::{EASE, parse_duration_seconds, parse_easing_curve},
 };
 
 pub const SCHEMA: &str = "css-world";
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
-/// CSS properties whose meaning a v2 world object carries.
+/// CSS properties whose meaning a v3 world object carries.
 const CARRIED: &[&str] = &[
     "position",
     "display",
@@ -57,9 +64,21 @@ const CARRIED: &[&str] = &[
     "z-index",
     "transform",
     "transform-origin",
+    "translate",
+    "rotate",
+    "scale",
+    "animation",
+    "animation-name",
+    "animation-duration",
+    "animation-timing-function",
+    "animation-delay",
+    "animation-iteration-count",
+    "animation-direction",
+    "animation-fill-mode",
+    "animation-play-state",
 ];
 
-/// Properties that only affect inherited text, which v2 worlds do not draw.
+/// Properties that only affect inherited text, which v3 worlds do not draw.
 const TEXT_ONLY: &[&str] = &["font-family", "font-size", "line-height", "color"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -117,9 +136,108 @@ pub struct WorldObject {
     /// order, mapping border-box-local y-down coordinates (origin at the
     /// border box's top-left) into the same frame. Identity when untransformed.
     pub transform: [f64; 6],
+    /// Resolved CSS `transform-origin` in border-box-local CSS pixels.
+    pub transform_origin: [f64; 2],
+    /// Uncomposed static transform layers when the object carries transform animations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_transform: Option<StaticTransform>,
     pub opacity: f64,
     pub technique: PaintTechnique,
     pub paint: ObjectPaint,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub animations: Vec<WorldAnimation>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct StaticTransform {
+    pub translate: [f64; 2],
+    pub rotate_rad: f64,
+    pub scale: [f64; 2],
+    pub transform: Vec<TransformOp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AnimationIterationCount {
+    Finite { count: f64 },
+    Infinite,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationDirection {
+    Normal,
+    Reverse,
+    Alternate,
+    AlternateReverse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationFillMode {
+    None,
+    Forwards,
+    Backwards,
+    Both,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnimationPlayState {
+    Running,
+    Paused,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransformOp {
+    Translate { value: [f64; 2] },
+    Rotate { angle_rad: f64 },
+    Scale { value: [f64; 2] },
+    Matrix { matrix: [f64; 6] },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TransformKeyframe {
+    pub offset: f64,
+    pub easing: [f64; 4],
+    pub ops: Vec<TransformOp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Vec2Keyframe {
+    pub offset: f64,
+    pub easing: [f64; 4],
+    pub value: [f64; 2],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct ScalarKeyframe {
+    pub offset: f64,
+    pub easing: [f64; 4],
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorldAnimation {
+    pub name: String,
+    pub duration_s: f64,
+    pub delay_s: f64,
+    pub iteration_count: AnimationIterationCount,
+    pub direction: AnimationDirection,
+    pub fill_mode: AnimationFillMode,
+    pub play_state: AnimationPlayState,
+    pub default_timing: [f64; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transform: Option<Vec<TransformKeyframe>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub translate: Option<Vec<Vec2Keyframe>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<Vec<ScalarKeyframe>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scale: Option<Vec<Vec2Keyframe>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<Vec<ScalarKeyframe>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -326,7 +444,17 @@ pub fn compile_world_with_assets(
         .ok_or_else(|| WorldError::RootGeometry("the root is not displayed".into()))?;
 
     let html_file = graph.html.path.display().to_string();
+    let css_file = graph.css.path.display().to_string();
     let mut losses = rule_losses(graph);
+    let keyframes_table = compile_keyframes_table(
+        graph,
+        &html_file,
+        &css_file,
+        root_font_size,
+        viewport,
+        &mut losses,
+    );
+    let mut referenced_keyframes: BTreeSet<String> = BTreeSet::new();
     let mut assets = AssetCache::new(asset_root, loader);
     let mut raw_objects: Vec<RawObject> = Vec::new();
     let mut raw_textures: Vec<RawTexture> = Vec::new();
@@ -431,30 +559,104 @@ pub fn compile_world_with_assets(
                 source: html_loc.key(),
                 property: Some("border-width".into()),
                 value: None,
-                message: "borders are not carried by css-world v2".into(),
+                message: "borders are not carried by css-world v3".into(),
             });
         }
-        let has_transform = css
-            .get("transform")
-            .is_some_and(|value| value.trim() != "none");
-        let transform = match crate::projection::local_affine_2d(
-            css,
-            used.size,
-            node.style.used_box_style.font_size(),
-            root_font_size,
-            viewport,
-        ) {
-            Ok(matrix) => matrix,
-            Err((property, value)) => {
+        let lengths = LengthContext {
+            em: node.style.used_box_style.font_size(),
+            rem: root_font_size,
+            viewport: Some((viewport[0] as f32, viewport[1] as f32)),
+            percent: None,
+        };
+        let origin_raw = css.get("transform-origin").map_or("50% 50%", String::as_str);
+        let transform_origin = match parse_transform_origin_2d(origin_raw, used.size, lengths) {
+            Some(origin) => origin,
+            None => {
                 losses.push(WorldLoss {
-                    source: prop_loc(property),
-                    property: Some(property.into()),
-                    value: Some(value),
-                    message: "only 2D translate, rotate, scale and matrix transforms are carried; drawn untransformed".into(),
+                    source: prop_loc("transform-origin"),
+                    property: Some("transform-origin".into()),
+                    value: Some(origin_raw.to_owned()),
+                    message: "unsupported transform-origin value; using 50% 50%".into(),
                 });
-                [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                [used.size[0] * 0.5, used.size[1] * 0.5]
             }
         };
+        let static_translate = match css.get("translate") {
+            None => [0.0, 0.0],
+            Some(raw) => match parse_standalone_translate(raw, used.size, lengths) {
+                Some(val) => val,
+                None => {
+                    losses.push(WorldLoss {
+                        source: prop_loc("translate"),
+                        property: Some("translate".into()),
+                        value: Some(raw.clone()),
+                        message: "only 2D translate values are carried; treated as none".into(),
+                    });
+                    [0.0, 0.0]
+                }
+            },
+        };
+        let static_rotate = match css.get("rotate") {
+            None => 0.0,
+            Some(raw) => match parse_standalone_rotate(raw) {
+                Some(val) => val,
+                None => {
+                    losses.push(WorldLoss {
+                        source: prop_loc("rotate"),
+                        property: Some("rotate".into()),
+                        value: Some(raw.clone()),
+                        message: "only 2D rotate values are carried; treated as none".into(),
+                    });
+                    0.0
+                }
+            },
+        };
+        let static_scale = match css.get("scale") {
+            None => [1.0, 1.0],
+            Some(raw) => match parse_standalone_scale(raw) {
+                Some(val) => val,
+                None => {
+                    losses.push(WorldLoss {
+                        source: prop_loc("scale"),
+                        property: Some("scale".into()),
+                        value: Some(raw.clone()),
+                        message: "only 2D scale values are carried; treated as none".into(),
+                    });
+                    [1.0, 1.0]
+                }
+            },
+        };
+        let static_planar_ops = match css.get("transform") {
+            None => Vec::new(),
+            Some(raw) => match parse_planar_transform_ops(raw, used.size, lengths) {
+                Some(ops) => ops,
+                None => {
+                    losses.push(WorldLoss {
+                        source: prop_loc("transform"),
+                        property: Some("transform".into()),
+                        value: Some(raw.clone()),
+                        message: "only 2D translate, rotate, scale and matrix transforms are carried; drawn untransformed".into(),
+                    });
+                    Vec::new()
+                }
+            },
+        };
+        let transform = compose_planar_affine(
+            transform_origin,
+            static_translate,
+            static_rotate,
+            static_scale,
+            &static_planar_ops,
+        );
+        let static_transform_ops: Vec<TransformOp> = static_planar_ops
+            .iter()
+            .copied()
+            .map(TransformOp::from_planar)
+            .collect();
+        let has_transform = css.get("transform").is_some_and(|v| v.trim() != "none")
+            || css.get("translate").is_some_and(|v| v.trim() != "none")
+            || css.get("rotate").is_some_and(|v| v.trim() != "none")
+            || css.get("scale").is_some_and(|v| v.trim() != "none");
         let opacity = match node.style.paint_effects.get("opacity") {
             None => 1.0,
             Some(value) => match parse_opacity(value) {
@@ -470,13 +672,34 @@ pub fn compile_world_with_assets(
                 }
             },
         };
-
-        let lengths = LengthContext {
-            em: node.style.used_box_style.font_size(),
-            rem: root_font_size,
-            viewport: Some((viewport[0] as f32, viewport[1] as f32)),
-            percent: None,
-        };
+        let animations = build_object_animations(
+            css,
+            &prop_loc,
+            &keyframes_table,
+            &mut referenced_keyframes,
+            used.size,
+            lengths,
+            static_translate,
+            static_rotate,
+            static_scale,
+            &static_transform_ops,
+            opacity,
+            &mut losses,
+        );
+        let has_animated_transform = animations.iter().any(|a| {
+            a.transform.is_some()
+                || a.translate.is_some()
+                || a.rotate.is_some()
+                || a.scale.is_some()
+        });
+        let has_animated_sc =
+            has_animated_transform || animations.iter().any(|a| a.opacity.is_some());
+        let static_transform = has_animated_transform.then(|| StaticTransform {
+            translate: static_translate,
+            rotate_rad: static_rotate,
+            scale: static_scale,
+            transform: static_transform_ops,
+        });
         let corners = parse_corner_radii(
             css,
             used.size.map(|v| v as f32),
@@ -516,7 +739,7 @@ pub fn compile_world_with_assets(
             }
             None => [0.0, 0.0],
         };
-        let establishes_sc = z_index.is_some() || opacity < 1.0 || has_transform;
+        let establishes_sc = z_index.is_some() || opacity < 1.0 || has_transform || has_animated_sc;
         raw_of.insert(element, raw_index);
         if let Some(parent) = parent_raw {
             raw_objects[parent].children.push(raw_index);
@@ -536,11 +759,22 @@ pub fn compile_world_with_assets(
             },
             local_offset,
             transform,
+            transform_origin,
+            static_transform,
             opacity,
             technique,
             paint: object_paint,
+            animations,
         });
     }
+
+    validate_unreferenced_keyframes(
+        &keyframes_table,
+        &referenced_keyframes,
+        root_font_size,
+        viewport,
+        &mut losses,
+    );
 
     let (objects, textures) = finalize_order(raw_objects, raw_textures);
     losses.sort();
@@ -572,9 +806,12 @@ struct RawObject {
     border_box: BoxGeometry,
     local_offset: [f64; 2],
     transform: [f64; 6],
+    transform_origin: [f64; 2],
+    static_transform: Option<StaticTransform>,
     opacity: f64,
     technique: PaintTechnique,
     paint: ObjectPaint,
+    animations: Vec<WorldAnimation>,
 }
 
 struct RawTexture {
@@ -652,9 +889,12 @@ fn finalize_order(
                 border_box: obj.border_box,
                 local_offset: obj.local_offset,
                 transform: obj.transform,
+                transform_origin: obj.transform_origin,
+                static_transform: obj.static_transform,
                 opacity: obj.opacity,
                 technique: obj.technique,
                 paint,
+                animations: obj.animations,
             }
         })
         .collect();
@@ -1749,26 +1989,39 @@ impl SourceLocation {
 fn rule_losses(graph: &SceneSourceGraph) -> Vec<WorldLoss> {
     let html_file = graph.html.path.display().to_string();
     let css_file = graph.css.path.display().to_string();
-    graph
-        .css_rules
-        .iter()
-        .flat_map(|rule| {
-            let file = if rule.document_id == graph.html.id {
-                html_file.as_str()
-            } else {
-                css_file.as_str()
-            };
-            rule.declarations
-                .iter()
-                .filter(|declaration| {
-                    let property = declaration.property.as_str();
-                    !(CARRIED.contains(&property)
-                        || TEXT_ONLY.contains(&property)
-                        || property.starts_with("--")
-                        || property.starts_with("margin")
-                        || property.starts_with("padding"))
-                })
-                .map(move |declaration| WorldLoss {
+    let mut losses = Vec::new();
+    for rule in &graph.css_rules {
+        let file = if rule.document_id == graph.html.id {
+            html_file.as_str()
+        } else {
+            css_file.as_str()
+        };
+        if let Some(first) = rule.selectors.first()
+            && first.starts_with('@')
+        {
+            if !first.starts_with("@property ") && !is_keyframes_selector(first) {
+                losses.push(WorldLoss {
+                    source: SourceLocationKey {
+                        file: file.to_owned(),
+                        line: rule.span.line,
+                        column: rule.span.column,
+                    },
+                    property: None,
+                    value: Some(first.clone()),
+                    message: "at-rule is not carried by css-world v3".to_owned(),
+                });
+            }
+            continue;
+        }
+        for declaration in &rule.declarations {
+            let property = declaration.property.as_str();
+            if !(CARRIED.contains(&property)
+                || TEXT_ONLY.contains(&property)
+                || property.starts_with("--")
+                || property.starts_with("margin")
+                || property.starts_with("padding"))
+            {
+                losses.push(WorldLoss {
                     source: SourceLocationKey {
                         file: file.to_owned(),
                         line: declaration.span.line,
@@ -1776,10 +2029,769 @@ fn rule_losses(graph: &SceneSourceGraph) -> Vec<WorldLoss> {
                     },
                     property: Some(declaration.property.clone()),
                     value: Some(declaration.value.clone()),
-                    message: "not carried by css-world v2".to_owned(),
-                })
-        })
-        .collect()
+                    message: "not carried by css-world v3".to_owned(),
+                });
+            }
+        }
+    }
+    losses
+}
+
+impl TransformOp {
+    fn from_planar(op: PlanarTransformOp) -> Self {
+        match op {
+            PlanarTransformOp::Translate(value) => Self::Translate { value },
+            PlanarTransformOp::Rotate(angle_rad) => Self::Rotate { angle_rad },
+            PlanarTransformOp::Scale(value) => Self::Scale { value },
+            PlanarTransformOp::Matrix(matrix) => Self::Matrix { matrix },
+        }
+    }
+}
+
+#[derive(Default, Clone)]
+struct ParsedKeyframeOffset {
+    offset: f64,
+    easing: Option<[f64; 4]>,
+    transform: Option<(String, SourceLocationKey)>,
+    translate: Option<(String, SourceLocationKey)>,
+    rotate: Option<f64>,
+    scale: Option<[f64; 2]>,
+    opacity: Option<f64>,
+}
+
+struct ParsedKeyframes {
+    offsets: BTreeMap<u64, ParsedKeyframeOffset>,
+}
+
+fn span_loc(file: &str, span: &TraceSpan) -> SourceLocationKey {
+    SourceLocationKey {
+        file: file.to_owned(),
+        line: span.line,
+        column: span.column,
+    }
+}
+
+fn parse_keyframe_selector_offset(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("from") {
+        return Some(0.0);
+    }
+    if trimmed.eq_ignore_ascii_case("to") {
+        return Some(1.0);
+    }
+    let pct_str = trimmed.strip_suffix('%')?;
+    let pct: f64 = pct_str.trim().parse().ok()?;
+    (pct.is_finite() && (0.0..=100.0).contains(&pct)).then_some(pct / 100.0)
+}
+
+fn compile_keyframes_table(
+    graph: &SceneSourceGraph,
+    html_file: &str,
+    css_file: &str,
+    _root_font_size: f32,
+    _viewport: [f64; 2],
+    losses: &mut Vec<WorldLoss>,
+) -> BTreeMap<String, ParsedKeyframes> {
+    let mut table = BTreeMap::new();
+    for rule in parse_keyframes_rules(graph) {
+        compile_one_keyframes_rule(rule, graph.html.id, html_file, css_file, &mut table, losses);
+    }
+    table
+}
+
+fn compile_one_keyframes_rule(
+    rule: ParsedKeyframesRule,
+    html_doc_id: usize,
+    html_file: &str,
+    css_file: &str,
+    table: &mut BTreeMap<String, ParsedKeyframes>,
+    losses: &mut Vec<WorldLoss>,
+) {
+    let file = if rule.document_id == html_doc_id {
+        html_file
+    } else {
+        css_file
+    };
+    for (span, msg) in &rule.issues {
+        losses.push(WorldLoss {
+            source: span_loc(file, span),
+            property: None,
+            value: None,
+            message: msg.clone(),
+        });
+    }
+    let Some(name) = rule.name else {
+        return;
+    };
+    let mut offsets: BTreeMap<u64, ParsedKeyframeOffset> = BTreeMap::new();
+    for block in &rule.blocks {
+        let mut valid_offsets = Vec::new();
+        for selector in &block.selectors {
+            if let Some(offset) = parse_keyframe_selector_offset(selector) {
+                valid_offsets.push(offset);
+            } else {
+                losses.push(WorldLoss {
+                    source: span_loc(file, &block.selector_span),
+                    property: None,
+                    value: Some(selector.clone()),
+                    message: "unsupported @keyframes selector; expected from, to, or 0%..100%"
+                        .into(),
+                });
+            }
+        }
+        for decl in &block.declarations {
+            let loc = span_loc(file, &decl.span);
+            if decl
+                .value
+                .rsplit_once('!')
+                .is_some_and(|(_, ann)| ann.trim().eq_ignore_ascii_case("important"))
+            {
+                losses.push(WorldLoss {
+                    source: loc,
+                    property: Some(decl.property.clone()),
+                    value: Some(decl.value.clone()),
+                    message: "!important is not supported inside @keyframes".into(),
+                });
+                continue;
+            }
+            enum ParsedProp {
+                Timing([f64; 4]),
+                Transform(String, SourceLocationKey),
+                Translate(String, SourceLocationKey),
+                Rotate(f64),
+                Scale([f64; 2]),
+                Opacity(f64),
+            }
+            let parsed = match decl.property.as_str() {
+                "animation-timing-function" => match parse_easing_curve(&decl.value) {
+                    Some(curve) => Some(ParsedProp::Timing(curve)),
+                    None => {
+                        losses.push(WorldLoss {
+                            source: loc,
+                            property: Some(decl.property.clone()),
+                            value: Some(decl.value.clone()),
+                            message: "unsupported keyframe timing function".into(),
+                        });
+                        None
+                    }
+                },
+                "transform" => Some(ParsedProp::Transform(decl.value.clone(), loc)),
+                "translate" => Some(ParsedProp::Translate(decl.value.clone(), loc)),
+                "rotate" => match parse_standalone_rotate(&decl.value) {
+                    Some(rad) => Some(ParsedProp::Rotate(rad)),
+                    None => {
+                        losses.push(WorldLoss {
+                            source: loc,
+                            property: Some(decl.property.clone()),
+                            value: Some(decl.value.clone()),
+                            message: "only 2D rotate values are carried in @keyframes".into(),
+                        });
+                        None
+                    }
+                },
+                "scale" => match parse_standalone_scale(&decl.value) {
+                    Some(s) => Some(ParsedProp::Scale(s)),
+                    None => {
+                        losses.push(WorldLoss {
+                            source: loc,
+                            property: Some(decl.property.clone()),
+                            value: Some(decl.value.clone()),
+                            message: "only 2D scale values are carried in @keyframes".into(),
+                        });
+                        None
+                    }
+                },
+                "opacity" => match parse_opacity(&decl.value) {
+                    Some(op) => Some(ParsedProp::Opacity(op)),
+                    None => {
+                        losses.push(WorldLoss {
+                            source: loc,
+                            property: Some(decl.property.clone()),
+                            value: Some(decl.value.clone()),
+                            message: "unsupported opacity value in @keyframes".into(),
+                        });
+                        None
+                    }
+                },
+                _ => {
+                    losses.push(WorldLoss {
+                        source: loc,
+                        property: Some(decl.property.clone()),
+                        value: Some(decl.value.clone()),
+                        message: "property is not carried inside @keyframes by css-world v3".into(),
+                    });
+                    None
+                }
+            };
+            let Some(prop) = parsed else {
+                continue;
+            };
+            for &offset in &valid_offsets {
+                let key = (offset * 1_000_000.0).round() as u64;
+                let entry = offsets
+                    .entry(key)
+                    .or_insert_with(|| ParsedKeyframeOffset {
+                        offset,
+                        ..Default::default()
+                    });
+                match &prop {
+                    ParsedProp::Timing(curve) => entry.easing = Some(*curve),
+                    ParsedProp::Transform(raw, loc) => {
+                        entry.transform = Some((raw.clone(), loc.clone()));
+                    }
+                    ParsedProp::Translate(raw, loc) => {
+                        entry.translate = Some((raw.clone(), loc.clone()));
+                    }
+                    ParsedProp::Rotate(rad) => entry.rotate = Some(*rad),
+                    ParsedProp::Scale(s) => entry.scale = Some(*s),
+                    ParsedProp::Opacity(op) => entry.opacity = Some(*op),
+                }
+            }
+        }
+    }
+    table.insert(name, ParsedKeyframes { offsets });
+}
+
+fn validate_unreferenced_keyframes(
+    table: &BTreeMap<String, ParsedKeyframes>,
+    referenced: &BTreeSet<String>,
+    root_font_size: f32,
+    viewport: [f64; 2],
+    losses: &mut Vec<WorldLoss>,
+) {
+    let neutral_lengths = LengthContext {
+        em: root_font_size,
+        rem: root_font_size,
+        viewport: Some((viewport[0] as f32, viewport[1] as f32)),
+        percent: None,
+    };
+    let neutral_size = [100.0, 100.0];
+    for (name, kf) in table {
+        if referenced.contains(name) {
+            continue;
+        }
+        for entry in kf.offsets.values() {
+            if let Some((raw, loc)) = &entry.transform
+                && parse_planar_transform_ops(raw, neutral_size, neutral_lengths).is_none()
+            {
+                losses.push(WorldLoss {
+                    source: loc.clone(),
+                    property: Some("transform".into()),
+                    value: Some(raw.clone()),
+                    message: "only 2D translate, rotate, scale and matrix transforms are carried in @keyframes".into(),
+                });
+            }
+            if let Some((raw, loc)) = &entry.translate
+                && parse_standalone_translate(raw, neutral_size, neutral_lengths).is_none()
+            {
+                losses.push(WorldLoss {
+                    source: loc.clone(),
+                    property: Some("translate".into()),
+                    value: Some(raw.clone()),
+                    message: "only 2D translate values are carried in @keyframes".into(),
+                });
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct ShorthandAnim {
+    name: Option<String>,
+    duration_s: f64,
+    delay_s: f64,
+    timing: [f64; 4],
+    iteration_count: AnimationIterationCount,
+    direction: AnimationDirection,
+    fill_mode: AnimationFillMode,
+    play_state: AnimationPlayState,
+}
+
+impl Default for ShorthandAnim {
+    fn default() -> Self {
+        Self {
+            name: None,
+            duration_s: 0.0,
+            delay_s: 0.0,
+            timing: EASE,
+            iteration_count: AnimationIterationCount::Finite { count: 1.0 },
+            direction: AnimationDirection::Normal,
+            fill_mode: AnimationFillMode::None,
+            play_state: AnimationPlayState::Running,
+        }
+    }
+}
+
+fn parse_animation_name_token(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("empty animation-name".into());
+    }
+    if ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+        || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+        && trimmed.len() >= 2
+    {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        if inner.is_empty() {
+            return Err("empty quoted animation-name".into());
+        }
+        return Ok(Some(inner.to_owned()));
+    }
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Ok(None);
+    }
+    if matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
+    ) || trimmed.chars().any(|ch| ch.is_ascii_whitespace())
+        || trimmed.contains('(')
+    {
+        return Err(format!("unsupported animation-name {trimmed:?}"));
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn parse_iteration_count(raw: &str) -> Option<AnimationIterationCount> {
+    let trimmed = raw.trim();
+    if trimmed.eq_ignore_ascii_case("infinite") {
+        return Some(AnimationIterationCount::Infinite);
+    }
+    let count: f64 = trimmed.parse().ok()?;
+    (count.is_finite() && count >= 0.0).then_some(AnimationIterationCount::Finite { count })
+}
+
+fn parse_direction(raw: &str) -> Option<AnimationDirection> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "normal" => Some(AnimationDirection::Normal),
+        "reverse" => Some(AnimationDirection::Reverse),
+        "alternate" => Some(AnimationDirection::Alternate),
+        "alternate-reverse" => Some(AnimationDirection::AlternateReverse),
+        _ => None,
+    }
+}
+
+fn parse_fill_mode(raw: &str) -> Option<AnimationFillMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "none" => Some(AnimationFillMode::None),
+        "forwards" => Some(AnimationFillMode::Forwards),
+        "backwards" => Some(AnimationFillMode::Backwards),
+        "both" => Some(AnimationFillMode::Both),
+        _ => None,
+    }
+}
+
+fn parse_play_state(raw: &str) -> Option<AnimationPlayState> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "running" => Some(AnimationPlayState::Running),
+        "paused" => Some(AnimationPlayState::Paused),
+        _ => None,
+    }
+}
+
+fn parse_animation_shorthand_item(item: &str) -> Result<ShorthandAnim, String> {
+    let mut out = ShorthandAnim::default();
+    let mut times_seen = 0usize;
+    let mut has_timing = false;
+    let mut has_iter = false;
+    let mut has_dir = false;
+    let mut has_fill = false;
+    let mut has_play = false;
+    let mut has_name = false;
+    let mut saw_none = false;
+
+    for part in value_parts(item.trim()) {
+        if let Some(secs) = parse_duration_seconds(part) {
+            if times_seen == 0 {
+                if secs < 0.0 {
+                    return Err(format!("negative animation duration {part:?}"));
+                }
+                out.duration_s = secs;
+                times_seen = 1;
+            } else if times_seen == 1 {
+                out.delay_s = secs;
+                times_seen = 2;
+            } else {
+                return Err(format!("unexpected extra time {part:?} in animation shorthand"));
+            }
+            continue;
+        }
+        if ((part.starts_with('"') && part.ends_with('"'))
+            || (part.starts_with('\'') && part.ends_with('\'')))
+            && part.len() >= 2
+        {
+            if has_name {
+                return Err(format!("duplicate animation name {part:?}"));
+            }
+            out.name = Some(part[1..part.len() - 1].to_owned());
+            has_name = true;
+            continue;
+        }
+        if !has_timing && let Some(curve) = parse_easing_curve(part) {
+            out.timing = curve;
+            has_timing = true;
+            continue;
+        }
+        if !has_iter && let Some(iter) = parse_iteration_count(part) {
+            out.iteration_count = iter;
+            has_iter = true;
+            continue;
+        }
+        if !has_dir && let Some(dir) = parse_direction(part) {
+            out.direction = dir;
+            has_dir = true;
+            continue;
+        }
+        if part.eq_ignore_ascii_case("none") && !saw_none && !(has_fill && has_name) {
+            saw_none = true;
+            continue;
+        }
+        if part.eq_ignore_ascii_case("none") {
+            return Err(format!("unexpected 'none' in animation shorthand {item:?}"));
+        }
+        if !has_fill && let Some(fill) = parse_fill_mode(part) {
+            out.fill_mode = fill;
+            has_fill = true;
+            continue;
+        }
+        if !has_play && let Some(play) = parse_play_state(part) {
+            out.play_state = play;
+            has_play = true;
+            continue;
+        }
+        if part.contains('(') || part.starts_with('-') && part[1..].chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return Err(format!("unsupported animation token {part:?}"));
+        }
+        if !has_name {
+            match parse_animation_name_token(part) {
+                Ok(name) => {
+                    out.name = name;
+                    has_name = true;
+                }
+                Err(msg) => return Err(msg),
+            }
+            continue;
+        }
+        return Err(format!("unexpected token {part:?} in animation shorthand"));
+    }
+    if saw_none && has_name && !has_fill {
+        out.fill_mode = AnimationFillMode::None;
+    }
+    Ok(out)
+}
+
+fn parse_longhand_list<T>(
+    css: &BTreeMap<String, String>,
+    property: &str,
+    prop_loc: &dyn Fn(&str) -> SourceLocationKey,
+    losses: &mut Vec<WorldLoss>,
+    mut parse_one: impl FnMut(&str) -> Option<T>,
+) -> Option<Vec<T>> {
+    let raw = css.get(property)?;
+    let mut items = Vec::new();
+    for item in layers(raw) {
+        if item.is_empty() {
+            losses.push(WorldLoss {
+                source: prop_loc(property),
+                property: Some(property.to_owned()),
+                value: Some(raw.clone()),
+                message: format!("empty entry in {property}"),
+            });
+            return None;
+        }
+        match parse_one(item) {
+            Some(val) => items.push(val),
+            None => {
+                losses.push(WorldLoss {
+                    source: prop_loc(property),
+                    property: Some(property.to_owned()),
+                    value: Some(raw.clone()),
+                    message: format!("unsupported {property} value {item:?}"),
+                });
+                return None;
+            }
+        }
+    }
+    Some(items)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_object_animations(
+    css: &BTreeMap<String, String>,
+    prop_loc: &dyn Fn(&str) -> SourceLocationKey,
+    keyframes_table: &BTreeMap<String, ParsedKeyframes>,
+    referenced: &mut BTreeSet<String>,
+    size: [f64; 2],
+    lengths: LengthContext,
+    base_translate: [f64; 2],
+    base_rotate: f64,
+    base_scale: [f64; 2],
+    base_transform: &[TransformOp],
+    base_opacity: f64,
+    losses: &mut Vec<WorldLoss>,
+) -> Vec<WorldAnimation> {
+    let shorthand_items = if let Some(raw) = css.get("animation") {
+        let mut parsed = Vec::new();
+        let mut valid = true;
+        for item in layers(raw) {
+            if item.is_empty() {
+                continue;
+            }
+            match parse_animation_shorthand_item(item) {
+                Ok(spec) => parsed.push(spec),
+                Err(msg) => {
+                    losses.push(WorldLoss {
+                        source: prop_loc("animation"),
+                        property: Some("animation".into()),
+                        value: Some(raw.clone()),
+                        message: msg,
+                    });
+                    valid = false;
+                }
+            }
+        }
+        if valid { Some(parsed) } else { None }
+    } else {
+        None
+    };
+
+    let names = parse_longhand_list(css, "animation-name", prop_loc, losses, |s| {
+        parse_animation_name_token(s).ok()
+    });
+    let durations = parse_longhand_list(css, "animation-duration", prop_loc, losses, |s| {
+        parse_duration_seconds(s).filter(|&d| d >= 0.0)
+    });
+    let delays = parse_longhand_list(css, "animation-delay", prop_loc, losses, |s| {
+        parse_duration_seconds(s)
+    });
+    let timings = parse_longhand_list(
+        css,
+        "animation-timing-function",
+        prop_loc,
+        losses,
+        parse_easing_curve,
+    );
+    let iters = parse_longhand_list(
+        css,
+        "animation-iteration-count",
+        prop_loc,
+        losses,
+        parse_iteration_count,
+    );
+    let dirs = parse_longhand_list(css, "animation-direction", prop_loc, losses, parse_direction);
+    let fills = parse_longhand_list(css, "animation-fill-mode", prop_loc, losses, parse_fill_mode);
+    let plays = parse_longhand_list(
+        css,
+        "animation-play-state",
+        prop_loc,
+        losses,
+        parse_play_state,
+    );
+
+    let slot_names: Vec<Option<String>> = if let Some(long_names) = names {
+        long_names
+    } else if let Some(ref short) = shorthand_items {
+        short.iter().map(|s| s.name.clone()).collect()
+    } else {
+        return Vec::new();
+    };
+    let name_prop = if css.contains_key("animation-name") {
+        "animation-name"
+    } else {
+        "animation"
+    };
+
+    let mut out = Vec::new();
+    for (idx, name_opt) in slot_names.into_iter().enumerate() {
+        let Some(name) = name_opt else {
+            continue;
+        };
+        let base_slot = shorthand_items
+            .as_ref()
+            .filter(|s| !s.is_empty())
+            .map(|s| &s[idx % s.len()]);
+        let pick = |list: &Option<Vec<f64>>, fallback: f64| -> f64 {
+            list.as_ref()
+                .filter(|v| !v.is_empty())
+                .map_or(fallback, |v| v[idx % v.len()])
+        };
+        let duration_s = pick(&durations, base_slot.map_or(0.0, |s| s.duration_s));
+        let delay_s = pick(&delays, base_slot.map_or(0.0, |s| s.delay_s));
+        let default_timing = timings
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map_or(base_slot.map_or(EASE, |s| s.timing), |v| v[idx % v.len()]);
+        let iteration_count = iters
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map_or(
+                base_slot.map_or(AnimationIterationCount::Finite { count: 1.0 }, |s| {
+                    s.iteration_count
+                }),
+                |v| v[idx % v.len()],
+            );
+        let direction = dirs.as_ref().filter(|v| !v.is_empty()).map_or(
+            base_slot.map_or(AnimationDirection::Normal, |s| s.direction),
+            |v| v[idx % v.len()],
+        );
+        let fill_mode = fills.as_ref().filter(|v| !v.is_empty()).map_or(
+            base_slot.map_or(AnimationFillMode::None, |s| s.fill_mode),
+            |v| v[idx % v.len()],
+        );
+        let play_state = plays.as_ref().filter(|v| !v.is_empty()).map_or(
+            base_slot.map_or(AnimationPlayState::Running, |s| s.play_state),
+            |v| v[idx % v.len()],
+        );
+
+        let Some(kf) = keyframes_table.get(&name) else {
+            losses.push(WorldLoss {
+                source: prop_loc(name_prop),
+                property: Some(name_prop.into()),
+                value: Some(name),
+                message: "referenced @keyframes rule was not found".into(),
+            });
+            continue;
+        };
+        referenced.insert(name.clone());
+
+        let transform_track = build_property_track(
+            &kf.offsets,
+            default_timing,
+            base_transform.to_vec(),
+            |entry| {
+                let (raw, loc) = entry.transform.as_ref()?;
+                match parse_planar_transform_ops(raw, size, lengths) {
+                    Some(ops) => Some(ops.into_iter().map(TransformOp::from_planar).collect()),
+                    None => {
+                        losses.push(WorldLoss {
+                            source: loc.clone(),
+                            property: Some("transform".into()),
+                            value: Some(raw.clone()),
+                            message: "only 2D translate, rotate, scale and matrix transforms are carried in @keyframes".into(),
+                        });
+                        None
+                    }
+                }
+            },
+            |offset, easing, ops| TransformKeyframe {
+                offset,
+                easing,
+                ops,
+            },
+        );
+        let translate_track = build_property_track(
+            &kf.offsets,
+            default_timing,
+            base_translate,
+            |entry| {
+                let (raw, loc) = entry.translate.as_ref()?;
+                match parse_standalone_translate(raw, size, lengths) {
+                    Some(val) => Some(val),
+                    None => {
+                        losses.push(WorldLoss {
+                            source: loc.clone(),
+                            property: Some("translate".into()),
+                            value: Some(raw.clone()),
+                            message: "only 2D translate values are carried in @keyframes".into(),
+                        });
+                        None
+                    }
+                }
+            },
+            |offset, easing, value| Vec2Keyframe {
+                offset,
+                easing,
+                value,
+            },
+        );
+        let rotate_track = build_property_track(
+            &kf.offsets,
+            default_timing,
+            base_rotate,
+            |entry| entry.rotate,
+            |offset, easing, value| ScalarKeyframe {
+                offset,
+                easing,
+                value,
+            },
+        );
+        let scale_track = build_property_track(
+            &kf.offsets,
+            default_timing,
+            base_scale,
+            |entry| entry.scale,
+            |offset, easing, value| Vec2Keyframe {
+                offset,
+                easing,
+                value,
+            },
+        );
+        let opacity_track = build_property_track(
+            &kf.offsets,
+            default_timing,
+            base_opacity,
+            |entry| entry.opacity,
+            |offset, easing, value| ScalarKeyframe {
+                offset,
+                easing,
+                value,
+            },
+        );
+
+        if transform_track.is_none()
+            && translate_track.is_none()
+            && rotate_track.is_none()
+            && scale_track.is_none()
+            && opacity_track.is_none()
+        {
+            continue;
+        }
+        out.push(WorldAnimation {
+            name,
+            duration_s,
+            delay_s,
+            iteration_count,
+            direction,
+            fill_mode,
+            play_state,
+            default_timing,
+            transform: transform_track,
+            translate: translate_track,
+            rotate: rotate_track,
+            scale: scale_track,
+            opacity: opacity_track,
+        });
+    }
+    out
+}
+
+fn build_property_track<T: Clone, K>(
+    offsets: &BTreeMap<u64, ParsedKeyframeOffset>,
+    default_timing: [f64; 4],
+    base_value: T,
+    mut extract: impl FnMut(&ParsedKeyframeOffset) -> Option<T>,
+    mut make: impl FnMut(f64, [f64; 4], T) -> K,
+) -> Option<Vec<K>> {
+    let mut entries: Vec<(f64, [f64; 4], T)> = Vec::new();
+    for entry in offsets.values() {
+        if let Some(val) = extract(entry) {
+            entries.push((entry.offset, entry.easing.unwrap_or(default_timing), val));
+        }
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    if entries[0].0 > 1e-9 {
+        entries.insert(0, (0.0, default_timing, base_value.clone()));
+    }
+    if entries.last().unwrap().0 < 1.0 - 1e-9 {
+        entries.push((1.0, default_timing, base_value));
+    }
+    Some(
+        entries
+            .into_iter()
+            .map(|(offset, easing, val)| make(offset, easing, val))
+            .collect(),
+    )
 }
 
 fn parse_opacity(value: &str) -> Option<f64> {

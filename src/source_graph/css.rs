@@ -1,6 +1,211 @@
 use std::ops::Range;
 
-use super::model::{CssDeclaration, CssRule, SourceGraphError, TraceSpan};
+use super::model::{CssDeclaration, CssRule, SceneSourceGraph, SourceGraphError, TraceSpan};
+
+pub(crate) struct ParsedKeyframeBlock {
+    pub selectors: Vec<String>,
+    pub selector_span: TraceSpan,
+    pub declarations: Vec<CssDeclaration>,
+}
+
+pub(crate) struct ParsedKeyframesRule {
+    pub document_id: usize,
+    pub name: Option<String>,
+    pub blocks: Vec<ParsedKeyframeBlock>,
+    pub issues: Vec<(TraceSpan, String)>,
+}
+
+pub(crate) fn is_keyframes_selector(selector: &str) -> bool {
+    let trimmed = selector.trim_start();
+    trimmed
+        .get(..10)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("@keyframes"))
+        && trimmed[10..]
+            .chars()
+            .next()
+            .is_none_or(|ch| ch.is_ascii_whitespace() || ch == '{')
+}
+
+pub(crate) fn parse_keyframes_rules(graph: &SceneSourceGraph) -> Vec<ParsedKeyframesRule> {
+    graph
+        .css_rules
+        .iter()
+        .filter(|rule| {
+            rule.selectors
+                .first()
+                .is_some_and(|selector| is_keyframes_selector(selector))
+        })
+        .map(|rule| {
+            let doc = if rule.document_id == graph.html.id {
+                &graph.html
+            } else {
+                &graph.css
+            };
+            parse_one_keyframes_rule(doc.id, &doc.contents, rule)
+        })
+        .collect()
+}
+
+fn parse_one_keyframes_rule(
+    document_id: usize,
+    full_source: &str,
+    rule: &CssRule,
+) -> ParsedKeyframesRule {
+    let mut out = ParsedKeyframesRule {
+        document_id,
+        name: None,
+        blocks: Vec::new(),
+        issues: Vec::new(),
+    };
+    if rule.span.start >= rule.span.end || rule.span.end > full_source.len() {
+        out.issues
+            .push((rule.span.clone(), "missing @keyframes source block".into()));
+        return out;
+    }
+    let slice = &full_source[rule.span.start..rule.span.end];
+    let (masked, comments) = match mask_css_comments(slice, rule.span.start) {
+        Ok(ok) => ok,
+        Err(SourceGraphError::UnsupportedCss { reason, offset }) => {
+            out.issues
+                .push((TraceSpan::from_offsets(full_source, offset, offset), reason));
+            return out;
+        }
+        Err(_) => return out,
+    };
+    let Some(open) = find_delimiter(&masked, 0..masked.len(), b"{") else {
+        out.issues
+            .push((rule.span.clone(), "missing '{' in @keyframes rule".into()));
+        return out;
+    };
+    let close = masked.rfind('}').unwrap_or(masked.len() - 1);
+    let prelude = selector_without_comments(slice, 0..open, &comments);
+    match parse_keyframes_name(&prelude) {
+        Ok(name) => out.name = Some(name),
+        Err(msg) => out.issues.push((rule.span.clone(), msg)),
+    }
+
+    let inner_end = close;
+    let mut cursor = open + 1;
+    while cursor < inner_end {
+        cursor = skip_css_ws(&masked, cursor).min(inner_end);
+        if cursor == inner_end {
+            break;
+        }
+        let Some(delim) = find_delimiter(&masked, cursor..inner_end, b"{;}") else {
+            let span = TraceSpan::from_offsets(
+                full_source,
+                rule.span.start + cursor,
+                rule.span.start + inner_end,
+            );
+            out.issues
+                .push((span, "malformed block inside @keyframes".into()));
+            break;
+        };
+        if masked.as_bytes()[delim] != b'{' {
+            let span = TraceSpan::from_offsets(
+                full_source,
+                rule.span.start + cursor,
+                rule.span.start + delim + 1,
+            );
+            out.issues
+                .push((span, "expected '{' after keyframe selector".into()));
+            cursor = delim + 1;
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut block_close = delim + 1;
+        while let Some(pos) = find_delimiter(&masked, block_close..inner_end, b"{}") {
+            block_close = pos + 1;
+            if masked.as_bytes()[pos] == b'{' {
+                depth += 1;
+            } else {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+        }
+        if depth != 0 {
+            let span = TraceSpan::from_offsets(
+                full_source,
+                rule.span.start + delim + 1,
+                rule.span.start + inner_end,
+            );
+            out.issues
+                .push((span, "missing closing '}' in keyframe block".into()));
+            break;
+        }
+        let selector_text = selector_without_comments(slice, cursor..delim, &comments);
+        let selector_span = TraceSpan::from_offsets(
+            full_source,
+            rule.span.start + cursor,
+            rule.span.start + delim,
+        );
+        match parse_selectors(&selector_text, rule.span.start + cursor) {
+            Ok(selectors) => {
+                let block_inner = delim + 1..block_close - 1;
+                match parse_css_declarations(
+                    full_source,
+                    &masked[block_inner.clone()],
+                    rule.span.start + block_inner.start,
+                ) {
+                    Ok(declarations) => out.blocks.push(ParsedKeyframeBlock {
+                        selectors,
+                        selector_span,
+                        declarations,
+                    }),
+                    Err(SourceGraphError::UnsupportedCss { reason, offset }) => {
+                        out.issues
+                            .push((TraceSpan::from_offsets(full_source, offset, offset), reason));
+                    }
+                    Err(_) => {}
+                }
+            }
+            Err(SourceGraphError::UnsupportedCss { reason, offset }) => {
+                out.issues
+                    .push((TraceSpan::from_offsets(full_source, offset, offset), reason));
+            }
+            Err(_) => {}
+        }
+        cursor = block_close;
+    }
+    out
+}
+
+fn parse_keyframes_name(prelude: &str) -> Result<String, String> {
+    let trimmed = prelude.trim();
+    let rest = trimmed
+        .get(..10)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("@keyframes"))
+        .map(|_| trimmed[10..].trim())
+        .ok_or_else(|| "expected @keyframes prelude".to_owned())?;
+    if rest.is_empty() {
+        return Err("@keyframes rule requires an animation name".into());
+    }
+    if ((rest.starts_with('"') && rest.ends_with('"'))
+        || (rest.starts_with('\'') && rest.ends_with('\'')))
+        && rest.len() >= 2
+    {
+        let inner = &rest[1..rest.len() - 1];
+        let quote = rest.as_bytes()[0];
+        if inner.is_empty() {
+            return Err("@keyframes name cannot be empty".into());
+        }
+        if !inner.as_bytes().contains(&quote) {
+            return Ok(inner.to_owned());
+        }
+    }
+    if rest.chars().any(|ch| ch.is_ascii_whitespace()) {
+        return Err(format!("invalid @keyframes name {rest:?}"));
+    }
+    if matches!(
+        rest.to_ascii_lowercase().as_str(),
+        "none" | "initial" | "inherit" | "unset" | "default" | "revert" | "revert-layer"
+    ) {
+        return Err(format!("reserved keyword {rest:?} cannot be used as @keyframes name"));
+    }
+    Ok(rest.to_owned())
+}
 
 pub(super) fn parse_css_region(
     document_id: usize,

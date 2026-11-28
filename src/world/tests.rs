@@ -37,7 +37,7 @@ fn object<'a>(artifact: &'a WorldArtifact, id: &str) -> &'a WorldObject {
 #[test]
 fn objects_keep_identity_geometry_hierarchy_and_paint_order() {
     let (artifact, _) = compile();
-    assert_eq!(artifact.schema_version, 2);
+    assert_eq!(artifact.schema_version, 3);
     let ids: Vec<_> = artifact
         .objects
         .iter()
@@ -406,4 +406,153 @@ fn matrix_2d_and_layered_background_size_position_repeat_compile() {
     assert_eq!(tex.rgba[0][3], 0);
     assert_eq!(tex.rgba[2 * 20 + 2], [255, 0, 0, 255]);
     assert_eq!(tex.rgba[10 * 20 + 10][3], 0);
+}
+
+#[test]
+fn keyframes_animation_compiles_typed_tracks_and_reuses_transition_timing() {
+    let html = r#"<main id="world">
+        <div id="buoy"></div>
+        <div id="beacon"></div>
+        <div id="partial"></div>
+    </main>"#;
+    let css = r#"
+        @keyframes bob {
+            from { transform: translateY(0px) rotate(0deg) scale(1); opacity: 0.4; }
+            50% { transform: translateY(-12px) rotate(15deg) scale(1.2); }
+            to { transform: translateY(0px) rotate(-15deg) scale(1); opacity: 1.0; }
+        }
+        @keyframes spin-glow {
+            0% { rotate: 0deg; scale: 1; }
+            100% { rotate: 1turn; scale: 1.5 0.75; }
+        }
+        @keyframes pulse-to {
+            to { transform: translateX(40px); opacity: 0.25; }
+        }
+        #world { position: absolute; left: 0; top: 0; width: 320px; height: 240px; }
+        #buoy {
+            position: absolute; left: 40px; top: 80px; width: 40px; height: 20px;
+            background: #ff8800;
+            transform-origin: left center;
+            animation: bob 2s cubic-bezier(0.2, 0.8, 0.3, 1.0) 500ms infinite alternate;
+            animation-duration: 4s;
+        }
+        #beacon {
+            position: absolute; left: 120px; top: 60px; width: 30px; height: 30px;
+            background: #22ccff;
+            animation: spin-glow 1.5s linear 2 alternate-reverse, pulse-to 2s ease-in;
+        }
+        #partial {
+            position: absolute; left: 200px; top: 100px; width: 20px; height: 20px;
+            background: #abcdef; opacity: 0.8;
+            transform: translateX(10px);
+            animation: pulse-to 2s ease-out forwards;
+        }
+    "#;
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, _) = compile_world(&graph, "world", [320.0, 240.0]).unwrap();
+    assert_eq!(artifact.schema_version, 3);
+    assert!(artifact.losses.is_empty(), "{:?}", artifact.losses);
+
+    let buoy = object(&artifact, "buoy");
+    assert_eq!(buoy.transform_origin, [0.0, 10.0]);
+    assert_eq!(buoy.animations.len(), 1);
+    let anim = &buoy.animations[0];
+    assert_eq!(anim.name, "bob");
+    assert_eq!(anim.duration_s, 4.0);
+    assert_eq!(anim.delay_s, 0.5);
+    assert_eq!(anim.iteration_count, AnimationIterationCount::Infinite);
+    assert_eq!(anim.direction, AnimationDirection::Alternate);
+    assert_eq!(anim.default_timing, [0.2, 0.8, 0.3, 1.0]);
+
+    let tf_track = anim.transform.as_ref().unwrap();
+    assert_eq!(tf_track.len(), 3);
+    assert_eq!(tf_track[0].offset, 0.0);
+    assert_eq!(
+        tf_track[1],
+        TransformKeyframe {
+            offset: 0.5,
+            easing: [0.2, 0.8, 0.3, 1.0],
+            ops: vec![
+                TransformOp::Translate { value: [0.0, -12.0] },
+                TransformOp::Rotate {
+                    angle_rad: 15.0f64.to_radians()
+                },
+                TransformOp::Scale { value: [1.2, 1.2] },
+            ],
+        }
+    );
+    let op_track = anim.opacity.as_ref().unwrap();
+    assert_eq!(op_track.len(), 2);
+    assert_eq!(op_track[0].value, 0.4);
+    assert_eq!(op_track[1].value, 1.0);
+
+    let beacon = object(&artifact, "beacon");
+    assert_eq!(beacon.animations.len(), 2);
+    assert_eq!(
+        beacon.animations[0].iteration_count,
+        AnimationIterationCount::Finite { count: 2.0 }
+    );
+    assert_eq!(
+        beacon.animations[0].direction,
+        AnimationDirection::AlternateReverse
+    );
+    assert_eq!(
+        beacon.animations[0].rotate.as_ref().unwrap()[1].value,
+        std::f64::consts::TAU
+    );
+    assert_eq!(
+        beacon.animations[0].scale.as_ref().unwrap()[1].value,
+        [1.5, 0.75]
+    );
+
+    // #partial omits 0%: synthesized from element's static transform and opacity.
+    let partial = object(&artifact, "partial");
+    assert_eq!(partial.animations[0].fill_mode, AnimationFillMode::Forwards);
+    let partial_tf = partial.animations[0].transform.as_ref().unwrap();
+    assert_eq!(
+        partial_tf[0].ops,
+        vec![TransformOp::Translate { value: [10.0, 0.0] }]
+    );
+    assert_eq!(
+        partial_tf[1].ops,
+        vec![TransformOp::Translate { value: [40.0, 0.0] }]
+    );
+    let partial_op = partial.animations[0].opacity.as_ref().unwrap();
+    assert_eq!(partial_op[0].value, 0.8);
+    assert_eq!(partial_op[1].value, 0.25);
+}
+
+#[test]
+fn keyframes_unsupported_features_report_losses_at_source_spans() {
+    let html = r#"<main id="world"><div id="a"></div><div id="b"></div></main>"#;
+    let css = concat!(
+        "@keyframes bad {\n",
+        "  150% { opacity: 0; }\n",
+        "  from { transform: skewX(15deg); background-color: #f00; }\n",
+        "  to { transform: rotateX(30deg); animation-timing-function: steps(4); }\n",
+        "}\n",
+        "#world { position: absolute; left: 0; top: 0; width: 200px; height: 200px; }\n",
+        "#a { position: absolute; left: 0; top: 0; width: 20px; height: 20px; animation: bad -1s steps(2); }\n",
+        "#b { position: absolute; left: 30px; top: 0; width: 20px; height: 20px; animation: missing-anim 1s; }\n",
+    );
+    let graph = SceneSourceGraph::from_strings("world", html, css).unwrap();
+    let (artifact, _) = compile_world(&graph, "world", [200.0, 200.0]).unwrap();
+    let has = |line: usize, prop: Option<&str>| {
+        artifact.losses.iter().any(|l| {
+            l.source.file == "<css>"
+                && l.source.line == line
+                && prop.is_none_or(|p| l.property.as_deref() == Some(p))
+        })
+    };
+    assert!(has(2, None), "{:?}", artifact.losses);
+    assert!(has(3, Some("transform")), "{:?}", artifact.losses);
+    assert!(has(3, Some("background-color")), "{:?}", artifact.losses);
+    assert!(has(4, Some("transform")), "{:?}", artifact.losses);
+    assert!(
+        has(4, Some("animation-timing-function")),
+        "{:?}",
+        artifact.losses
+    );
+    assert!(has(7, Some("animation")), "{:?}", artifact.losses);
+    assert!(has(8, Some("animation")), "{:?}", artifact.losses);
 }

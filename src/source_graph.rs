@@ -8,6 +8,7 @@ mod tests;
 
 use crate::fixture_manifest::{FixtureSceneEntry, load_fixture_manifest};
 use css::parse_css_region;
+pub(crate) use css::{ParsedKeyframesRule, is_keyframes_selector, parse_keyframes_rules};
 use html::parse_html_document;
 pub use model::{
     CssDeclaration, CssRule, HtmlNode, HtmlNodeKind, SceneSourceGraph, SourceDocument,

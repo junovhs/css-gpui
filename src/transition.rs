@@ -2,6 +2,20 @@ use std::time::Duration;
 
 use crate::{paint::layers, resolver::values::value_parts};
 
+/// Default CSS `ease` cubic Bézier control points.
+pub const EASE: [f64; 4] = [0.25, 0.1, 0.25, 1.0];
+
+/// Parse a CSS `<time>` value (`ms` or `s`) into seconds.
+pub fn parse_duration_seconds(value: &str) -> Option<f64> {
+    seconds(value.trim())
+}
+
+/// Parse a CSS `<easing-function>` (`linear`, `ease`, `ease-in`, `ease-out`,
+/// `ease-in-out`, or `cubic-bezier(x1, y1, x2, y2)`).
+pub fn parse_easing_curve(value: &str) -> Option<[f64; 4]> {
+    easing_curve(value.trim())
+}
+
 /// Duration, delay and easing of the winning transition for one CSS property.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Timing {
@@ -46,7 +60,7 @@ impl Timing {
             Self {
                 duration,
                 delay,
-                easing: easing.unwrap_or([0.25, 0.1, 0.25, 1.0]),
+                easing: easing.unwrap_or(EASE),
             },
         ))
     }
@@ -101,10 +115,13 @@ pub fn sample_cubic_bezier(progress: f64, [x1, y1, x2, y2]: [f64; 4]) -> f64 {
 }
 
 fn seconds(value: &str) -> Option<f64> {
-    if let Some(ms) = value.strip_suffix("ms") {
-        return finite(ms).map(|value| value / 1000.0);
+    if value.len() >= 2 && value[value.len() - 2..].eq_ignore_ascii_case("ms") {
+        return finite(&value[..value.len() - 2]).map(|value| value / 1000.0);
     }
-    finite(value.strip_suffix('s')?)
+    if value.len() >= 1 && value[value.len() - 1..].eq_ignore_ascii_case("s") {
+        return finite(&value[..value.len() - 1]);
+    }
+    None
 }
 
 pub(crate) fn finite(value: &str) -> Option<f64> {
@@ -112,14 +129,15 @@ pub(crate) fn finite(value: &str) -> Option<f64> {
 }
 
 fn easing_curve(value: &str) -> Option<[f64; 4]> {
-    Some(match value {
+    let lower = value.to_ascii_lowercase();
+    Some(match lower.as_str() {
         "linear" => [0.0, 0.0, 1.0, 1.0],
-        "ease" => [0.25, 0.1, 0.25, 1.0],
+        "ease" => EASE,
         "ease-in" => [0.42, 0.0, 1.0, 1.0],
         "ease-out" => [0.0, 0.0, 0.58, 1.0],
         "ease-in-out" => [0.42, 0.0, 0.58, 1.0],
         _ => {
-            let args = value.strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
+            let args = lower.strip_prefix("cubic-bezier(")?.strip_suffix(')')?;
             let values: [f64; 4] = args
                 .split(',')
                 .map(|arg| finite(arg.trim()))

@@ -108,7 +108,9 @@ pub(super) fn apply_with_lengths(
             .retain(|key, _| !key.starts_with("transition-"));
     }
     if property == "animation" {
-        style.projection_properties.remove("animation-name");
+        style
+            .projection_properties
+            .retain(|key, _| !key.starts_with("animation-"));
     }
     if property == "border-radius" {
         for corner in [
@@ -168,6 +170,13 @@ pub(super) fn apply_with_lengths(
             | "transition-behavior"
             | "animation"
             | "animation-name"
+            | "animation-duration"
+            | "animation-timing-function"
+            | "animation-delay"
+            | "animation-iteration-count"
+            | "animation-direction"
+            | "animation-fill-mode"
+            | "animation-play-state"
     ) {
         style
             .projection_properties

@@ -156,42 +156,6 @@ pub(crate) fn accumulated_matrix(
     Ok(matrix)
 }
 
-/// The element's own CSS `transform` around its `transform-origin`, as a 2D
-/// affine `[a, b, c, d, e, f]` (CSS `matrix()` order) in the border box's
-/// local y-down coordinates. Returns an error naming the property when the
-/// value is unsupported or the transform leaves the 2D plane.
-pub(crate) fn local_affine_2d(
-    css: &BTreeMap<String, String>,
-    size: Point,
-    font_size: f32,
-    root_font_size: f32,
-    viewport: Point,
-) -> Result<[f64; 6], (&'static str, String)> {
-    let lengths = LengthContext {
-        em: font_size,
-        rem: root_font_size,
-        viewport: Some((viewport[0] as f32, viewport[1] as f32)),
-        percent: None,
-    };
-    let transform = css.get("transform").map_or("none", String::as_str);
-    let origin = css
-        .get("transform-origin")
-        .map_or("50% 50%", String::as_str);
-    let parsed_origin = parse_origin(origin, size, lengths, false)
-        .ok_or_else(|| ("transform-origin", origin.to_owned()))?;
-    let Matrix(m) = transform_matrix(transform, size, lengths)
-        .ok_or_else(|| ("transform", transform.to_owned()))?
-        .around(parsed_origin);
-    let planar = m[0][2] == 0.0
-        && m[1][2] == 0.0
-        && m[2] == [0.0, 0.0, 1.0, 0.0]
-        && m[3] == [0.0, 0.0, 0.0, 1.0];
-    if !planar {
-        return Err(("transform", transform.to_owned()));
-    }
-    Ok([m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]])
-}
-
 fn to_screen([x, y, _, w]: HomogeneousPoint) -> Option<Point> {
     (w > 0.0).then(|| [x / w, y / w])
 }
@@ -389,11 +353,180 @@ fn length(lengths: LengthContext, value: &str, relative: Option<f64>) -> Option<
     .map(f64::from)
 }
 
-fn transform_matrix(mut value: &str, size: Point, lengths: LengthContext) -> Option<Matrix> {
-    let mut matrix = Matrix::IDENTITY;
-    if value == "none" {
-        return Some(matrix);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum PlanarTransformOp {
+    Translate([f64; 2]),
+    Rotate(f64),
+    Scale([f64; 2]),
+    Matrix([f64; 6]),
+}
+
+pub(crate) fn parse_transform_origin_2d(
+    value: &str,
+    size: Point,
+    lengths: LengthContext,
+) -> Option<[f64; 2]> {
+    let [x, y, _] = parse_origin(value, size, lengths, false)?;
+    Some([x, y])
+}
+
+pub(crate) fn parse_planar_transform_ops(
+    value: &str,
+    size: Point,
+    lengths: LengthContext,
+) -> Option<Vec<PlanarTransformOp>> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some(Vec::new());
     }
+    let mut ops = Vec::new();
+    visit_transform_functions(trimmed, |name, args| {
+        let x = |v| length(lengths, v, Some(size[0]));
+        let y = |v| length(lengths, v, Some(size[1]));
+        let op = match (name.to_ascii_lowercase().as_str(), args) {
+            ("translate" | "translatex", [a]) => PlanarTransformOp::Translate([x(a)?, 0.0]),
+            ("translate", [a, b]) => PlanarTransformOp::Translate([x(a)?, y(b)?]),
+            ("translatey", [a]) => PlanarTransformOp::Translate([0.0, y(a)?]),
+            ("rotate" | "rotatez", [a]) => PlanarTransformOp::Rotate(parse_angle(a)?),
+            ("scale", [a]) => {
+                let s = scale_factor(a)?;
+                PlanarTransformOp::Scale([s, s])
+            }
+            ("scale", [a, b]) => PlanarTransformOp::Scale([scale_factor(a)?, scale_factor(b)?]),
+            ("scalex", [a]) => PlanarTransformOp::Scale([scale_factor(a)?, 1.0]),
+            ("scaley", [a]) => PlanarTransformOp::Scale([1.0, scale_factor(a)?]),
+            ("matrix", [a, b, c, d, e, f]) => PlanarTransformOp::Matrix([
+                finite_number(a)?,
+                finite_number(b)?,
+                finite_number(c)?,
+                finite_number(d)?,
+                finite_number(e)?,
+                finite_number(f)?,
+            ]),
+            _ => return None,
+        };
+        ops.push(op);
+        Some(())
+    })?;
+    Some(ops)
+}
+
+pub(crate) fn parse_standalone_translate(
+    value: &str,
+    size: Point,
+    lengths: LengthContext,
+) -> Option<[f64; 2]> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some([0.0, 0.0]);
+    }
+    let parts: Vec<_> = value_parts(trimmed).collect();
+    match parts.as_slice() {
+        [x] => Some([length(lengths, x, Some(size[0]))?, 0.0]),
+        [x, y] => Some([
+            length(lengths, x, Some(size[0]))?,
+            length(lengths, y, Some(size[1]))?,
+        ]),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_standalone_rotate(value: &str) -> Option<f64> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some(0.0);
+    }
+    let parts: Vec<_> = value_parts(trimmed).collect();
+    match parts.as_slice() {
+        [angle] => parse_angle(angle),
+        [axis, angle] | [angle, axis] if axis.eq_ignore_ascii_case("z") => parse_angle(angle),
+        _ => None,
+    }
+}
+
+pub(crate) fn parse_standalone_scale(value: &str) -> Option<[f64; 2]> {
+    let trimmed = value.trim();
+    if trimmed.eq_ignore_ascii_case("none") {
+        return Some([1.0, 1.0]);
+    }
+    let parts: Vec<_> = value_parts(trimmed).collect();
+    match parts.as_slice() {
+        [s] => {
+            let s = scale_factor(s)?;
+            Some([s, s])
+        }
+        [sx, sy] => Some([scale_factor(sx)?, scale_factor(sy)?]),
+        _ => None,
+    }
+}
+
+pub(crate) fn compose_planar_affine(
+    origin: [f64; 2],
+    translate: [f64; 2],
+    rotate_rad: f64,
+    scale: [f64; 2],
+    ops: &[PlanarTransformOp],
+) -> [f64; 6] {
+    let mut matrix = Matrix::IDENTITY;
+    if translate != [0.0, 0.0] {
+        matrix = matrix.then(Matrix::translation([translate[0], translate[1], 0.0]));
+    }
+    if rotate_rad != 0.0 {
+        matrix = matrix.then(Matrix::rotation(2, rotate_rad));
+    }
+    if scale != [1.0, 1.0] {
+        matrix = matrix.then(Matrix::scale([scale[0], scale[1], 1.0]));
+    }
+    for &op in ops {
+        let step = match op {
+            PlanarTransformOp::Translate([x, y]) => Matrix::translation([x, y, 0.0]),
+            PlanarTransformOp::Rotate(rad) => Matrix::rotation(2, rad),
+            PlanarTransformOp::Scale([sx, sy]) => Matrix::scale([sx, sy, 1.0]),
+            PlanarTransformOp::Matrix([a, b, c, d, e, f]) => Matrix([
+                [a, c, 0.0, e],
+                [b, d, 0.0, f],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]),
+        };
+        matrix = matrix.then(step);
+    }
+    let Matrix(m) = matrix.around([origin[0], origin[1], 0.0]);
+    [m[0][0], m[1][0], m[0][1], m[1][1], m[0][3], m[1][3]]
+}
+
+fn finite_number(value: &str) -> Option<f64> {
+    value.trim().parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn scale_factor(value: &str) -> Option<f64> {
+    if let Some(pct) = value.trim().strip_suffix('%') {
+        return finite_number(pct).map(|n| n / 100.0);
+    }
+    finite_number(value)
+}
+
+fn parse_angle(value: &str) -> Option<f64> {
+    let lower = value.trim().to_ascii_lowercase();
+    if let Some(degrees) = lower.strip_suffix("deg") {
+        return Some(finite_number(degrees)?.to_radians());
+    }
+    if let Some(radians) = lower.strip_suffix("rad") {
+        return finite_number(radians);
+    }
+    if let Some(turns) = lower.strip_suffix("turn") {
+        return Some(finite_number(turns)? * std::f64::consts::TAU);
+    }
+    if let Some(grad) = lower.strip_suffix("grad") {
+        return Some(finite_number(grad)? * (std::f64::consts::PI / 200.0));
+    }
+    finite_number(value).filter(|&n| n == 0.0)
+}
+
+fn visit_transform_functions(
+    mut value: &str,
+    mut f: impl FnMut(&str, &[&str]) -> Option<()>,
+) -> Option<()> {
     while !value.is_empty() {
         let (name, arguments) = value.split_once('(')?;
         // Find the closing delimiter of the function, skipping nested calc() expressions.
@@ -409,9 +542,21 @@ fn transform_matrix(mut value: &str, size: Point, lengths: LengthContext) -> Opt
                 arg
             })
             .collect::<Vec<_>>();
-        matrix = matrix.then(transform_function(name, &args, size, lengths)?);
+        f(name.trim(), &args)?;
         value = arguments[end + 1..].trim_start();
     }
+    Some(())
+}
+
+fn transform_matrix(value: &str, size: Point, lengths: LengthContext) -> Option<Matrix> {
+    let mut matrix = Matrix::IDENTITY;
+    if value.trim().eq_ignore_ascii_case("none") {
+        return Some(matrix);
+    }
+    visit_transform_functions(value.trim(), |name, args| {
+        matrix = matrix.then(transform_function(name, args, size, lengths)?);
+        Some(())
+    })?;
     Some(matrix)
 }
 
@@ -425,34 +570,22 @@ fn transform_function(
     let x = |value| px(value, Some(size[0]));
     let y = |value| px(value, Some(size[1]));
     let z = |value| px(value, None);
-    let number = |value: &str| value.parse::<f64>().ok().filter(|n| n.is_finite());
-    let angle = |value: &str| {
-        if let Some(degrees) = value.strip_suffix("deg") {
-            return Some(number(degrees)?.to_radians());
-        }
-        if let Some(radians) = value.strip_suffix("rad") {
-            return number(radians);
-        }
-        if let Some(turns) = value.strip_suffix("turn") {
-            return Some(number(turns)? * std::f64::consts::TAU);
-        }
-        number(value).filter(|&n| n == 0.0)
-    };
+    let number = finite_number;
     Some(match (name.to_ascii_lowercase().as_str(), args) {
         ("translate3d", [a, b, c]) => Matrix::translation([x(a)?, y(b)?, z(c)?]),
         ("translate", [a]) | ("translatex", [a]) => Matrix::translation([x(a)?, 0.0, 0.0]),
         ("translate", [a, b]) => Matrix::translation([x(a)?, y(b)?, 0.0]),
         ("translatey", [a]) => Matrix::translation([0.0, y(a)?, 0.0]),
         ("translatez", [a]) => Matrix::translation([0.0, 0.0, z(a)?]),
-        ("rotate" | "rotatez", [a]) => Matrix::rotation(2, angle(a)?),
-        ("rotatex", [a]) => Matrix::rotation(0, angle(a)?),
-        ("rotatey", [a]) => Matrix::rotation(1, angle(a)?),
-        ("scale", [a]) => Matrix::scale([number(a)?, number(a)?, 1.0]),
-        ("scale", [a, b]) => Matrix::scale([number(a)?, number(b)?, 1.0]),
-        ("scalex", [a]) => Matrix::scale([number(a)?, 1.0, 1.0]),
-        ("scaley", [a]) => Matrix::scale([1.0, number(a)?, 1.0]),
-        ("scalez", [a]) => Matrix::scale([1.0, 1.0, number(a)?]),
-        ("scale3d", [a, b, c]) => Matrix::scale([number(a)?, number(b)?, number(c)?]),
+        ("rotate" | "rotatez", [a]) => Matrix::rotation(2, parse_angle(a)?),
+        ("rotatex", [a]) => Matrix::rotation(0, parse_angle(a)?),
+        ("rotatey", [a]) => Matrix::rotation(1, parse_angle(a)?),
+        ("scale", [a]) => Matrix::scale([scale_factor(a)?, scale_factor(a)?, 1.0]),
+        ("scale", [a, b]) => Matrix::scale([scale_factor(a)?, scale_factor(b)?, 1.0]),
+        ("scalex", [a]) => Matrix::scale([scale_factor(a)?, 1.0, 1.0]),
+        ("scaley", [a]) => Matrix::scale([1.0, scale_factor(a)?, 1.0]),
+        ("scalez", [a]) => Matrix::scale([1.0, 1.0, scale_factor(a)?]),
+        ("scale3d", [a, b, c]) => Matrix::scale([scale_factor(a)?, scale_factor(b)?, scale_factor(c)?]),
         ("matrix", [a, b, c, d, e, f]) => Matrix([
             [number(a)?, number(c)?, 0.0, number(e)?],
             [number(b)?, number(d)?, 0.0, number(f)?],
