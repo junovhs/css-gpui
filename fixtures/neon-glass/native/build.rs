@@ -28,6 +28,7 @@ fn main() {
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let live = env::var_os("CARGO_FEATURE_INTERACTIVE").is_some();
     if live {
+        fs::write(output.join("linked.css"), &linked).unwrap();
         for file in ["abstract-light.jpg", "noise-base.png"] {
             let source = reference.join(file);
             println!("cargo:rerun-if-changed={}", source.display());
@@ -219,7 +220,7 @@ fn build_live(
         border.color = Color("#0000".to_owned());
     }
 
-    let mut hover = Vec::new();
+    let mut row_ids = Vec::new();
     let mut hover_colors = Vec::new();
     let rows: Vec<_> = graph
         .html_nodes
@@ -255,7 +256,6 @@ fn build_live(
             .iter()
             .find(|node| node.source.dom_path == row.dom_path)
             .unwrap();
-        let paint = hovered.paint.clone();
         let id = scene
             .nodes
             .iter()
@@ -263,13 +263,9 @@ fn build_live(
             .unwrap()
             .id
             .clone();
-        assert!(
-            paint.effects.contains_key("background"),
-            "source hover must supply a row fill"
-        );
         let color = hovered.typography.as_ref().unwrap().color.clone();
         hover_colors.push((id.clone(), color));
-        hover.push((id, paint));
+        row_ids.push(id);
     }
 
     let target = GpuiTarget;
@@ -283,7 +279,18 @@ fn build_live(
         .iter()
         .find(|node| node.source.dom_path == footer.dom_path)
         .unwrap()
-        .id;
+        .id
+        .clone();
+    // This host supplies the inline footer and the two range controls from
+    // Chromium's measured boxes. The generic scene still emits the sidebar
+    // and header and supplies the exact same layout elsewhere.
+    stage.nodes.retain(|node| {
+        let path = &node.source.dom_path;
+        path != &footer.dom_path
+            && !path
+                .strip_prefix(&footer.dom_path)
+                .is_some_and(|part| part.starts_with('/'))
+    });
     let main_styles = graph
         .css_rules
         .iter()
@@ -339,7 +346,7 @@ fn build_live(
         "geometry": case,
         "menuId": node.id,
         "footerId": footer_id,
-        "hover": hover,
+        "rowIds": row_ids,
         "initialSelection": initial_selection,
         "fadeMs": fade,
         "hideMs": hide,

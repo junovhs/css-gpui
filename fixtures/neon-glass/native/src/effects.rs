@@ -40,8 +40,8 @@ impl Asset {
 pub struct GlassComposer {
     scene: SceneIr,
     panel_index: usize,
-    photo: Asset,
-    noise: Asset,
+    photo: Arc<Asset>,
+    noise: Arc<Asset>,
     blur: f32,
     shadows: Vec<BoxShadow>,
 }
@@ -83,27 +83,10 @@ impl GlassComposer {
             .canvas
             .as_ref()
             .ok_or("scene is missing the authored backdrop")?;
-        let panel_index = scene
-            .nodes
-            .iter()
-            .position(|node| {
-                node.layout.position == Position::Fixed && blur_radius(&node.paint).is_some()
-            })
-            .ok_or("scene is missing its glass panel")?;
-        let panel = &scene.nodes[panel_index];
-        let blur = blur_radius(&panel.paint).unwrap();
-        let shadows = BoxShadow::parse_list(
-            panel
-                .paint
-                .effects
-                .get("box-shadow")
-                .ok_or("panel needs a box shadow")?,
-        )
-        .ok_or("unsupported panel shadow")?;
         let photo_url = background_image_urls(body)
             .next()
             .ok_or("scene is missing its background image")?;
-        let photo = Asset::load(photo_url, decode(photo_url)?);
+        let photo = Arc::new(Asset::load(photo_url, decode(photo_url)?));
         let noise_url = scene
             .nodes
             .iter()
@@ -117,7 +100,38 @@ impl GlassComposer {
                 )
             })
             .ok_or("scene is missing the luminance mask")?;
-        let noise = Asset::load(noise_url, decode(noise_url)?);
+        let noise = Arc::new(Asset::load(noise_url, decode(noise_url)?));
+        Ok(Self::from_scene(scene, photo, noise)?)
+    }
+
+    #[cfg(feature = "interactive")]
+    pub(crate) fn with_scene(&self, scene: SceneIr) -> Result<Self, &'static str> {
+        Self::from_scene(scene, Arc::clone(&self.photo), Arc::clone(&self.noise))
+    }
+
+    fn from_scene(
+        scene: SceneIr,
+        photo: Arc<Asset>,
+        noise: Arc<Asset>,
+    ) -> Result<Self, &'static str> {
+        let (panel_index, blur) = scene
+            .nodes
+            .iter()
+            .enumerate()
+            .find_map(|(index, node)| {
+                (node.layout.position == Position::Fixed)
+                    .then(|| blur_radius(&node.paint).map(|blur| (index, blur)))
+                    .flatten()
+            })
+            .ok_or("scene is missing its glass panel")?;
+        let shadows = BoxShadow::parse_list(
+            scene.nodes[panel_index]
+                .paint
+                .effects
+                .get("box-shadow")
+                .ok_or("panel needs a box shadow")?,
+        )
+        .ok_or("unsupported panel shadow")?;
         Ok(Self {
             scene,
             panel_index,

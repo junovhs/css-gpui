@@ -34,7 +34,7 @@ sh release/build.sh
 | [Chroma Field](../fixtures/chroma-field/source.css) | `target/chroma-field/generated.rs` | `./target/chroma-field/chroma-field` |
 | [Toolbar](../fixtures/toolbar/source.css) | `target/toolbar/generated.rs` | `./target/toolbar/debug/css-gpui-toolbar-host` |
 
-Build uses Chromium to measure Neon Glass and verifies the external stylesheet, image and font dependencies against [their pinned SHA-256 hashes](../fixtures/neon-glass/reference.json). The native host wires right-click positioning, row hover and selection, and outside-click dismissal. It composites the approximated glass and glow. The search field is a static preview and hue editing is outside the native demo.
+Build uses Chromium to measure Neon Glass and verifies the external stylesheet, image and font dependencies against [their pinned SHA-256 hashes](../fixtures/neon-glass/reference.json). The native host wires right-click positioning, row hover and selection, and outside-click dismissal. Both footer sliders and Randomize recolor the backdrop, glass and glow through the authored CSS hue variables. The search field is a static preview.
 
 Chroma Field and the toolbar go through the strict generator, which reports unsupported CSS at its source location. In [Chroma Field’s CSS](../fixtures/chroma-field/source.css), change `background-color: #414943;` in the `.preview:has(#after-dark:checked)` rule to `background-color: #384c60;`. Run Build, launch Chroma Field and select **After dark** to see the new surround. Click either option or use Tab and the arrow keys. The option state and background change are generated from the HTML radio group and CSS.
 

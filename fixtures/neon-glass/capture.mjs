@@ -135,7 +135,62 @@ try {
             const { x, y, width, height } = element.getBoundingClientRect();
             return { label: element.textContent.trim(), bounds: [x, y, width, height] };
         }));
-        geometry.push({ ...viewport, boxes, rows });
+        const footer = await page.locator('#app > footer').evaluate((element) => {
+            const [heading, ...ranges] = element.children;
+            const button = heading.querySelector('button');
+            const label = heading.firstChild;
+            const text = document.createRange();
+            text.selectNodeContents(label);
+            const bounds = ({ x, y, width, height }) => [x, y, width, height];
+            const ctx = document.createElement('canvas').getContext('2d');
+            const color = (value) => {
+                ctx.clearRect(0, 0, 1, 1);
+                ctx.fillStyle = value;
+                ctx.fillRect(0, 0, 1, 1);
+                return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+            };
+            const typography = (node) => {
+                const style = getComputedStyle(node);
+                return {
+                    font: style.fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g, ''),
+                    size: parseFloat(style.fontSize),
+                    weight: Number(style.fontWeight),
+                    italic: style.fontStyle === 'italic',
+                    lineHeight: parseFloat(style.lineHeight),
+                    color: color(style.color),
+                };
+            };
+            return {
+                label: {
+                    text: label.textContent.trim(),
+                    bounds: bounds(text.getBoundingClientRect()),
+                    typography: typography(heading),
+                },
+                button: {
+                    text: button.textContent.trim(),
+                    bounds: bounds(button.getBoundingClientRect()),
+                    typography: typography(button),
+                    background: color(getComputedStyle(button).backgroundColor),
+                    focusColor: color(getComputedStyle(button).getPropertyValue('--tint')),
+                    radius: parseFloat(getComputedStyle(button).borderTopLeftRadius),
+                },
+                ranges: ranges.map((input) => {
+                    const style = getComputedStyle(input);
+                    return {
+                        bounds: bounds(input.getBoundingClientRect()),
+                        min: Number(input.min),
+                        max: Number(input.max),
+                        step: input.step === '' ? 1 : Number(input.step),
+                        value: Number(input.defaultValue),
+                        padding: [parseFloat(style.paddingLeft), parseFloat(style.paddingRight)],
+                        thumb: parseFloat(style.fontSize),
+                        thumbColor: color(style.getPropertyValue('--fg')),
+                        trackColor: color(style.backgroundColor),
+                    };
+                }),
+            };
+        });
+        geometry.push({ ...viewport, boxes, rows, footer });
         if (localBuild) {
             await context.close();
             continue;

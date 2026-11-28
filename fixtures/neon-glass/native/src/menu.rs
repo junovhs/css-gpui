@@ -1,3 +1,6 @@
+mod footer;
+mod palette;
+
 use std::{
     borrow::Cow,
     error::Error,
@@ -5,10 +8,7 @@ use std::{
     time::Duration,
 };
 
-use css_gpui::{
-    ir::{Paint, SceneIr},
-    paint::{Background, Rect, rounded_coverage},
-};
+use css_gpui::paint::{Background, Rect, rounded_coverage};
 use gpui::{
     App, AssetSource, Context, MouseButton, Pixels, Point, Render, RenderImage, SharedString,
     Window, canvas, div, prelude::*, px,
@@ -17,6 +17,8 @@ use image::{Rgba, RgbaImage};
 use serde_json::Value;
 
 use crate::effects::{GlassComposer, PreparedBackdrop, gpu_texture};
+use footer::{Drag, Footer, FooterFocus};
+use palette::Palette;
 
 mod wide {
     pub(super) mod stage {
@@ -38,7 +40,6 @@ mod narrow {
     pub(super) const CONFIG: &str = include_str!(concat!(env!("OUT_DIR"), "/live-390.json"));
 }
 
-const SCENE: &str = include_str!(concat!(env!("OUT_DIR"), "/scene-1100.json"));
 const BACKDROP: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/abstract-light.jpg"));
 const NOISE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/noise-base.png"));
 include!(concat!(env!("OUT_DIR"), "/fonts.rs"));
@@ -88,13 +89,14 @@ struct Row {
     #[cfg(test)]
     label: String,
     bounds: [f32; 4],
-    hover: Paint,
 }
 
 struct Config {
+    viewport: (f32, f32),
     menu: [f32; 4],
-    #[cfg(test)]
-    footer: Option<(String, [f32; 4])>,
+    footer: Footer,
+    footer_id: String,
+    footer_bounds: [f32; 4],
     rows: Vec<Row>,
     fade: u64,
     hide: u64,
@@ -107,36 +109,35 @@ impl Config {
         let config: Value = serde_json::from_str(input).unwrap();
         let menu: [f32; 4] =
             serde_json::from_value(config["geometry"]["boxes"]["menu"].clone()).unwrap();
-        let hover: Vec<(String, Paint)> = serde_json::from_value(config["hover"].clone()).unwrap();
         let rows = config["geometry"]["rows"]
             .as_array()
             .unwrap()
             .iter()
-            .zip(hover)
-            .map(|(row, (_id, hover))| {
+            .enumerate()
+            .map(|(_index, row)| {
                 let mut bounds: [f32; 4] = serde_json::from_value(row["bounds"].clone()).unwrap();
                 bounds[0] -= menu[0];
                 bounds[1] -= menu[1];
                 Row {
                     #[cfg(test)]
-                    id: _id,
+                    id: config["rowIds"][_index].as_str().unwrap().to_owned(),
                     #[cfg(test)]
                     label: row["label"].as_str().unwrap().to_owned(),
                     bounds,
-                    hover,
                 }
             })
             .collect();
         let easing = serde_json::from_value(config["ease"].clone()).unwrap();
         Self {
+            viewport: (
+                config["geometry"]["width"].as_f64().unwrap() as f32,
+                config["geometry"]["height"].as_f64().unwrap() as f32,
+            ),
             menu,
-            #[cfg(test)]
-            footer: config["geometry"]["boxes"]["footer"].as_array().map(|_| {
-                (
-                    config["footerId"].as_str().unwrap().to_owned(),
-                    serde_json::from_value(config["geometry"]["boxes"]["footer"].clone()).unwrap(),
-                )
-            }),
+            footer: serde_json::from_value(config["geometry"]["footer"].clone()).unwrap(),
+            footer_id: config["footerId"].as_str().unwrap().to_owned(),
+            footer_bounds: serde_json::from_value(config["geometry"]["boxes"]["footer"].clone())
+                .unwrap(),
             rows,
             fade: config["fadeMs"].as_f64().unwrap() as u64,
             hide: config["hideMs"].as_f64().unwrap() as u64,
@@ -151,6 +152,8 @@ static CONFIGS: LazyLock<[Config; 2]> =
 
 struct Stage {
     dimensions: (u32, u32),
+    hues: [i32; 2],
+    palette: Arc<Palette>,
     prepared: PreparedBackdrop,
     texture: Arc<RenderImage>,
 }
@@ -160,8 +163,50 @@ struct Glass {
     texture: Arc<RenderImage>,
 }
 
+impl Stage {
+    fn prepare(dimensions: (u32, u32), hues: [i32; 2], palette: Arc<Palette>, shift: f32) -> Self {
+        let prepared = palette
+            .composer
+            .prepare(dimensions, (shift, 0.0))
+            .expect("paint authored backdrop");
+        let texture = gpu_texture(prepared.stage());
+        Self {
+            dimensions,
+            hues,
+            palette,
+            prepared,
+            texture,
+        }
+    }
+
+    fn glass(&self, panel: Rect) -> Glass {
+        let frame = self
+            .palette
+            .composer
+            .rasterize_prepared(&self.prepared, panel)
+            .expect("paint the authored glass");
+        let mut overlay = frame.effects;
+        for (front, behind) in overlay.pixels_mut().zip(frame.stage.pixels()) {
+            if front == behind {
+                *front = Rgba([0; 4]);
+            }
+        }
+        Glass {
+            panel,
+            texture: gpu_texture(overlay),
+        }
+    }
+}
+
 pub struct MenuView {
-    composer: GlassComposer,
+    initial_palette: Arc<Palette>,
+    initial_hues: [i32; 2],
+    pending_palette: bool,
+    completed_palette: Option<(Stage, Glass)>,
+    hues: [i32; 2],
+    footer_focus: Option<FooterFocus>,
+    slider_over: Option<usize>,
+    drag: Option<Drag>,
     stage: Option<Stage>,
     glass: Option<Glass>,
     hover_texture: Option<(usize, Arc<RenderImage>)>,
@@ -179,7 +224,9 @@ pub struct MenuView {
 
 impl MenuView {
     pub fn new(shift: f32) -> Result<Self, Box<dyn Error>> {
-        let composer = GlassComposer::from_images(SceneIr::from_json(SCENE)?, |url| {
+        let hues = std::array::from_fn(|index| CONFIGS[0].footer.ranges[index].value);
+        let (scene, accents, hover) = palette::resolve(hues);
+        let composer = GlassComposer::from_images(scene, |url| {
             let bytes = if url.ends_with("/abstract-light.jpg") {
                 BACKDROP
             } else if url.ends_with("/noise-base.png") {
@@ -190,7 +237,18 @@ impl MenuView {
             Ok(image::load_from_memory(bytes)?.into_rgba8())
         })?;
         Ok(Self {
-            composer,
+            initial_palette: Arc::new(Palette {
+                composer,
+                accents,
+                hover,
+            }),
+            initial_hues: hues,
+            pending_palette: false,
+            completed_palette: None,
+            hues,
+            footer_focus: None,
+            slider_over: None,
+            drag: None,
             stage: None,
             glass: None,
             hover_texture: None,
@@ -213,6 +271,27 @@ impl MenuView {
 
     fn config(&self) -> &'static Config {
         &CONFIGS[usize::from(self.narrow())]
+    }
+
+    fn footer_config(&self) -> &'static Config {
+        // Stack the controls if the wide footer's tracks would run off the window.
+        &CONFIGS[usize::from(self.dimensions.0 < 700)]
+    }
+
+    fn set_hue(&mut self, index: usize, hue: i32, cx: &mut Context<Self>) {
+        let mut hues = self.hues;
+        hues[index] = hue;
+        self.set_hues(hues, cx);
+    }
+
+    fn set_hues(&mut self, hues: [i32; 2], cx: &mut Context<Self>) {
+        if self.hues != hues {
+            self.hues = hues;
+            if !self.accepts_input {
+                self.animate(true, cx);
+            }
+            cx.notify();
+        }
     }
 
     fn panel(&self) -> Rect {
@@ -334,26 +413,25 @@ impl MenuView {
                 window.drop_image(previous).ok();
             }
         }
+        if let Some((stage, glass)) = self.completed_palette.take() {
+            if stage.dimensions == dimensions {
+                self.replace_stage(stage, window);
+                self.glass = Some(glass);
+            }
+        }
         if self
             .stage
             .as_ref()
             .is_none_or(|stage| stage.dimensions != dimensions)
         {
-            let prepared = self
-                .composer
-                .prepare(dimensions, (self.shift, 0.0))
-                .expect("paint authored backdrop");
-            let texture = gpu_texture(prepared.stage());
-            if let Some(previous) = self.stage.replace(Stage {
-                dimensions,
-                prepared,
-                texture,
-            }) {
-                window.drop_image(previous.texture).ok();
-            }
-            if let Some(previous) = self.glass.take() {
-                window.drop_image(previous.texture).ok();
-            }
+            let (hues, palette) = self
+                .stage
+                .as_ref()
+                .map_or((self.initial_hues, &self.initial_palette), |stage| {
+                    (stage.hues, &stage.palette)
+                });
+            let stage = Stage::prepare(dimensions, hues, Arc::clone(palette), self.shift);
+            self.replace_stage(stage, window);
         }
         let active = self.panel();
         if self.visible
@@ -362,20 +440,8 @@ impl MenuView {
                 .as_ref()
                 .is_none_or(|glass| glass.panel != active)
         {
-            let frame = self
-                .composer
-                .rasterize_prepared(&self.stage.as_ref().unwrap().prepared, active)
-                .expect("paint the authored glass");
-            let mut overlay = frame.effects;
-            for (front, behind) in overlay.pixels_mut().zip(frame.stage.pixels()) {
-                if front == behind {
-                    *front = Rgba([0; 4]);
-                }
-            }
-            if let Some(previous) = self.glass.replace(Glass {
-                panel: active,
-                texture: gpu_texture(overlay),
-            }) {
+            let glass = self.stage.as_ref().unwrap().glass(active);
+            if let Some(previous) = self.glass.replace(glass) {
                 window.drop_image(previous.texture).ok();
             }
         }
@@ -387,11 +453,12 @@ impl MenuView {
             }
             if let Some(index) = highlight {
                 let row = &self.config().rows[index];
+                let hover = &self.stage.as_ref().unwrap().palette.hover[index];
                 let width = row.bounds[2].round() as u32;
                 let height = row.bounds[3].round() as u32;
-                let radius = row.hover.border_radius.unwrap_or(0.0);
-                let paint = Background::new(&row.hover, |_| None, (0.0, 0.0))
-                    .expect("compile row hover fill");
+                let radius = hover.border_radius.unwrap_or(0.0);
+                let paint =
+                    Background::new(hover, |_| None, (0.0, 0.0)).expect("compile row hover fill");
                 let image = RgbaImage::from_fn(width, height, |x, y| {
                     let x = x as f32 + 0.5;
                     let y = y as f32 + 0.5;
@@ -403,11 +470,67 @@ impl MenuView {
             }
         }
     }
+
+    fn replace_stage(&mut self, stage: Stage, window: &mut Window) {
+        if let Some(previous) = self.stage.replace(stage) {
+            window.drop_image(previous.texture).ok();
+        }
+        if let Some(previous) = self.glass.take() {
+            window.drop_image(previous.texture).ok();
+        }
+        if let Some((_, previous)) = self.hover_texture.take() {
+            window.drop_image(previous).ok();
+        }
+    }
+
+    fn request_palette(&mut self, cx: &mut Context<Self>) {
+        if self.pending_palette || self.stage.as_ref().unwrap().hues == self.hues {
+            return;
+        }
+        self.pending_palette = true;
+        let initial = Arc::clone(&self.initial_palette);
+        let hues = self.hues;
+        let initial_hues = self.initial_hues;
+        let dimensions = self.dimensions;
+        let shift = self.shift;
+        let panel = self.panel();
+        // Keep the thumb on the input thread. One queued paint at a time lets
+        // later drag events replace the next palette without building a backlog.
+        let task = cx.background_executor().spawn(async move {
+            let palette = if hues == initial_hues {
+                initial
+            } else {
+                let (scene, accents, hover) = palette::resolve(hues);
+                let composer = initial
+                    .composer
+                    .with_scene(scene)
+                    .expect("resolve palette glass");
+                Arc::new(Palette {
+                    composer,
+                    accents,
+                    hover,
+                })
+            };
+            let stage = Stage::prepare(dimensions, hues, palette, shift);
+            let glass = stage.glass(panel);
+            (stage, glass)
+        });
+        cx.spawn(async move |entity, cx| {
+            let frame = task.await;
+            let _ = entity.update(cx, |view, cx| {
+                view.pending_palette = false;
+                view.completed_palette = Some(frame);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for MenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.images(window);
+        self.request_palette(cx);
         let action = |_: &str, _: &mut Window, _: &mut App| {};
         let stage = if self.narrow() {
             narrow::stage::render_scene(action).into_any_element()
@@ -422,7 +545,8 @@ impl Render for MenuView {
                     .left_0()
                     .size_full(),
             )
-            .child(stage);
+            .child(stage)
+            .child(self.render_footer(window, cx));
         if self.visible {
             let glass = Arc::clone(&self.glass.as_ref().unwrap().texture);
             // The compositor emits viewport coordinates, including glow outside the panel.
@@ -459,7 +583,24 @@ impl Render for MenuView {
                     .child(menu),
             );
         }
-        root.on_mouse_down(
+        let window_id = window.window_handle().window_id();
+        window.use_state(cx, |_, cx| {
+            App::observe_keystrokes(cx, move |event, window, cx| {
+                if window.window_handle().window_id() == window_id
+                    && window.focused(cx).is_none()
+                    && event.action.is_none()
+                {
+                    footer::move_focus(&event.keystroke, window);
+                }
+            })
+        });
+        root.on_key_down(|event, window, cx| {
+            if footer::move_focus(&event.keystroke, window) {
+                cx.stop_propagation();
+                window.refresh();
+            }
+        })
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
                 if !view.inside(event.position) {
@@ -471,7 +612,7 @@ impl Render for MenuView {
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(|view, event: &gpui::MouseDownEvent, _, cx| {
+            cx.listener(|view, event: &gpui::MouseDownEvent, window, cx| {
                 if view.inside(event.position) {
                     view.selected = view.row_at(event.position);
                     cx.notify();
@@ -479,15 +620,35 @@ impl Render for MenuView {
                     view.hovered = None;
                     view.animate(false, cx);
                 }
+                if !view.inside(event.position) {
+                    window.blur();
+                }
             }),
         )
         .on_mouse_move(cx.listener(|view, event: &gpui::MouseMoveEvent, _, cx| {
+            if view.drag.is_some() && event.dragging() {
+                view.move_slider(event.position.x.into(), cx);
+            }
+            let slider = view.slider_at(event.position);
+            if slider != view.slider_over {
+                view.slider_over = slider;
+                cx.notify();
+            }
             let row = view.row_at(event.position);
             if row != view.hovered {
                 view.hovered = row;
                 cx.notify();
             }
         }))
+        .on_mouse_up(MouseButton::Left, cx.listener(Self::stop_drag))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(Self::stop_drag))
+    }
+}
+
+impl MenuView {
+    fn stop_drag(&mut self, event: &gpui::MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.move_slider(event.position.x.into(), cx);
+        self.drag = None;
     }
 }
 
@@ -539,20 +700,18 @@ mod tests {
             let (view, cx) = cx.add_window_view(|_, _| view);
             cx.simulate_resize(size(px(width), px(height)));
             redraw(cx);
-            let (footer, panel) = cx.read(|app| {
+            let (footer_id, footer_bounds, panel) = cx.read(|app| {
                 let menu = view.read(app);
                 (
-                    menu.config()
-                        .footer
-                        .as_ref()
-                        .expect("recapture --native with footer geometry"),
+                    menu.footer_config().footer_id.as_str(),
+                    menu.footer_config().footer_bounds,
                     menu.panel(),
                 )
             });
-            let bounds = cx.debug_bounds(&footer.0).expect("generated native footer");
+            let bounds = cx.debug_bounds(footer_id).expect("native footer");
             let native_top = f32::from(bounds.origin.y);
             let native_bottom = native_top + f32::from(bounds.size.height);
-            let browser_bottom = footer.1[1] + footer.1[3];
+            let browser_bottom = footer_bounds[1] + footer_bounds[3];
             println!(
                 "{width}x{height} footer inset: GPUI {:.3}px, Chromium {:.3}px; native bounds {bounds:?}",
                 height - native_bottom,
@@ -561,6 +720,69 @@ mod tests {
             assert!((native_bottom - browser_bottom).abs() <= 1.0);
             assert!(native_top >= panel.y as f32 + panel.height as f32);
         }
+    }
+
+    #[gpui::test]
+    fn footer_inputs_repaint_the_current_palette_and_reopen_the_menu(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| MenuView::new(0.0).unwrap());
+        cx.simulate_resize(size(px(1100.0), px(760.0)));
+        redraw(cx);
+        let images = |menu: &MenuView| {
+            (
+                Arc::clone(&menu.stage.as_ref().unwrap().texture),
+                Arc::clone(&menu.glass.as_ref().unwrap().texture),
+            )
+        };
+        let (initial_stage, initial_glass) = cx.read(|app| {
+            let menu = view.read(app);
+            assert_eq!(menu.hues, [255, 222]);
+            images(menu)
+        });
+        let modifiers = Modifiers::default();
+        let drag = |cx: &mut VisualTestContext, x, end| {
+            let start = point(px(x), px(726.0));
+            let end = point(px(end), px(726.0));
+            cx.simulate_mouse_move(start, None, modifiers);
+            cx.simulate_mouse_down(start, MouseButton::Left, modifiers);
+            cx.simulate_mouse_move(end, Some(MouseButton::Left), modifiers);
+            cx.simulate_mouse_up(end, MouseButton::Left, modifiers);
+            redraw(cx);
+            cx.run_until_parked();
+            redraw(cx);
+        };
+        drag(cx, 244.0, 9.0);
+        cx.read(|app| {
+            let menu = view.read(app);
+            assert_eq!(menu.hues, [0, 222]);
+            assert_eq!(menu.stage.as_ref().unwrap().hues, menu.hues);
+            assert!(menu.accepts_input);
+            let (stage, glass) = images(menu);
+            assert_ne!(stage.as_bytes(0), initial_stage.as_bytes(0));
+            assert_ne!(glass.as_bytes(0), initial_glass.as_bytes(0));
+        });
+        drag(cx, 545.0, 695.0);
+        cx.read(|app| assert_eq!(view.read(app).hues, [0, 360]));
+        cx.simulate_mouse_down(point(px(2.0), px(2.0)), MouseButton::Left, modifiers);
+        assert!(!cx.read(|app| view.read(app).accepts_input));
+        let button = point(px(240.0), px(677.0));
+        cx.simulate_mouse_move(button, None, modifiers);
+        cx.simulate_mouse_down(button, MouseButton::Left, modifiers);
+        cx.simulate_mouse_up(button, MouseButton::Left, modifiers);
+        redraw(cx);
+        cx.run_until_parked();
+        redraw(cx);
+        cx.read(|app| {
+            let menu = view.read(app);
+            assert_ne!(menu.hues[0], 0);
+            assert_ne!(menu.hues[1], 360);
+            assert!(menu.accepts_input);
+            assert_eq!(menu.stage.as_ref().unwrap().hues, menu.hues);
+        });
+        cx.simulate_keystrokes("tab");
+        redraw(cx);
+        cx.simulate_keystrokes("home");
+        redraw(cx);
+        cx.read(|app| assert_eq!(view.read(app).hues[0], 0));
     }
 
     #[gpui::test]
