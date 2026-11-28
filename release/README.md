@@ -1,6 +1,6 @@
 # CSS to GPUI on Linux
 
-[Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) is the showcase in this source release candidate. See [Simey’s profile](https://codepen.io/simeydotme) and the [Pen’s source notice and asset provenance](../fixtures/neon-glass/README.md). The toolbar is a compact example of the strict generator flow.
+[Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) leads this source release candidate. See [Simey’s profile](https://codepen.io/simeydotme) and the [Pen’s source notice and asset provenance](../fixtures/neon-glass/README.md). Chroma Field is an original color palette study with a CSS-controlled preview surround. The toolbar is a compact example of the strict generator flow.
 
 ## Set up once
 
@@ -8,7 +8,8 @@ Use an x86-64 Linux desktop with X11 or XWayland and a working Vulkan driver. In
 
 ```sh
 sudo apt install build-essential pkg-config libxcb1-dev libxkbcommon-dev \
-  libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers
+  libxkbcommon-x11-dev libfontconfig1-dev libfreetype-dev libvulkan1 mesa-vulkan-drivers \
+  fonts-liberation2
 ```
 
 From the extracted archive or repository root, install Rust 1.95.0 and the locked Node tools and Chromium:
@@ -30,19 +31,22 @@ sh release/build.sh
 | Sample | Readable generated Rust | Launch from the package root |
 | --- | --- | --- |
 | [Neon Glass Context Menu by Simey (@simeydotme)](https://codepen.io/simeydotme/pen/PwwYZOe) | `target/neon-glass/generated/` has stage and overlay modules at 390 and 1100 logical pixels | `./target/neon-glass/neon-glass` |
+| [Chroma Field](../fixtures/chroma-field/source.css) | `target/chroma-field/generated.rs` | `./target/chroma-field/chroma-field` |
 | [Toolbar](../fixtures/toolbar/source.css) | `target/toolbar/generated.rs` | `./target/toolbar/debug/css-gpui-toolbar-host` |
 
-Build uses Chromium to measure Neon Glass and verifies the external stylesheet, image and font dependencies against [their pinned SHA-256 hashes](../fixtures/neon-glass/reference.json). The native host wires right-click positioning, row hover and selection, and outside-click dismissal. It composites the approximated glass and glow. The search field is a static preview and hue editing is outside the native demo. The toolbar runs the strict generator and reports unsupported CSS as an error at its source location. For a second edit, change the toolbar’s `background-color` from `#151922` to `#254631`.
+Build uses Chromium to measure Neon Glass and verifies the external stylesheet, image and font dependencies against [their pinned SHA-256 hashes](../fixtures/neon-glass/reference.json). The native host wires right-click positioning, row hover and selection, and outside-click dismissal. It composites the approximated glass and glow. The search field is a static preview and hue editing is outside the native demo.
+
+Chroma Field and the toolbar go through the strict generator, which reports unsupported CSS at its source location. In [Chroma Field’s CSS](../fixtures/chroma-field/source.css), change `background-color: #414943;` in the `.preview:has(#after-dark:checked)` rule to `background-color: #384c60;`. Run Build, launch Chroma Field and select **After dark** to see the new surround. Click either option or use Tab and the arrow keys. The option state and background change are generated from the HTML radio group and CSS.
 
 On a Wayland desktop, use `env -u WAYLAND_DISPLAY ./target/neon-glass/neon-glass` to select XWayland for Neon Glass.
 
-You can run both executables offline from another directory by passing their absolute paths. They use the local display, system libraries and Vulkan driver. Neon Glass embeds its measured build inputs and assets. Both launches work with Chromium closed and without model credentials or build environment variables.
+You can run all three executables offline from another directory by passing their absolute paths. They use the local display, system libraries and Vulkan driver. Neon Glass embeds its measured build inputs and assets. The apps launch with Chromium closed and without model credentials or build environment variables.
 
 Build also leaves the compiler at `target/toolbar/compiler/debug/examples/generate_gpui`. To run the strict converter directly:
 
 ```sh
 target/toolbar/compiler/debug/examples/generate_gpui \
-  fixtures/toolbar/source.html fixtures/toolbar/source.css
+  --viewport 1040x688 fixtures/chroma-field/source.html fixtures/chroma-field/source.css
 ```
 
 ## Recreate this source archive

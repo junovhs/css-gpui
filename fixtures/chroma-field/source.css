@@ -1,0 +1,220 @@
+body, h1, h2, h3, p {
+    margin: 0;
+}
+
+.studio {
+    box-sizing: border-box;
+    width: 1040px;
+    height: 688px;
+    padding: 40px 42px 32px;
+    background-color: #1c201e;
+    color: #efe9da;
+    font-family: "Liberation Sans", Arial, sans-serif;
+    font-size: 16px;
+    font-weight: 400;
+    line-height: 22px;
+}
+
+.masthead {
+    box-sizing: border-box;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    height: 111px;
+    padding-bottom: 12px;
+}
+
+.masthead-rule {
+    height: 1px;
+    background-color: #51584e;
+}
+
+h1, .specimen {
+    font-family: "Liberation Serif", "Times New Roman", serif;
+    font-weight: 400;
+}
+
+h1 {
+    font-size: 90px;
+    line-height: 94px;
+}
+
+.intro {
+    width: 231px;
+}
+
+h2 {
+    font-size: 23px;
+    line-height: 28px;
+    font-weight: 700;
+}
+
+.intro p {
+    margin-top: 4px;
+    color: #bdc1b2;
+    font-size: 16px;
+    line-height: 22px;
+}
+
+.preview {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    width: 956px;
+    height: 428px;
+    margin-top: 24px;
+    padding: 19px;
+    border: 1px solid #797e72;
+    border-radius: 10px;
+    background-color: #dfd9cc;
+}
+
+.preview:has(#after-dark:checked) {
+    background-color: #414943;
+}
+
+.swatches {
+    display: flex;
+    gap: 7px;
+}
+
+.swatch {
+    box-sizing: border-box;
+    height: 326px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    padding: 19px 19px 21px;
+    border: 1px solid #20251e;
+    border-radius: 5px;
+    color: #20251e;
+}
+
+.pear {
+    width: 278px;
+    background-color: #e2ef73;
+}
+
+.guava {
+    width: 205px;
+    background-color: #f4a18c;
+}
+
+.iris {
+    width: 205px;
+    background-color: #bba9e9;
+}
+
+.basalt {
+    width: 207px;
+    border-color: #5f675d;
+    background-color: #292e2b;
+    color: #efe9da;
+}
+
+.specimen {
+    font-size: 116px;
+    line-height: 121px;
+    letter-spacing: -7px;
+}
+
+h3 {
+    font-size: 28px;
+    line-height: 35px;
+    font-weight: 700;
+    letter-spacing: -0.8px;
+}
+
+.values {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 11px;
+    font-family: "Liberation Mono", "Courier New", monospace;
+    font-size: 14px;
+    line-height: 18px;
+}
+
+.swatch-rule {
+    height: 1px;
+    margin-top: 8px;
+    background-color: #657051;
+}
+
+.guava .swatch-rule {
+    background-color: #935f53;
+}
+
+.iris .swatch-rule {
+    background-color: #706189;
+}
+
+.basalt .swatch-rule {
+    background-color: #757c6f;
+}
+
+.surround {
+    box-sizing: border-box;
+    height: 46px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px;
+    border: 1px solid #656d60;
+    border-radius: 7px;
+    background-color: #1c201e;
+}
+
+.surround-title {
+    padding: 0 12px;
+    color: #bdc1b2;
+    font-family: "Liberation Mono", "Courier New", monospace;
+    font-size: 14px;
+    line-height: 18px;
+}
+
+.option {
+    position: relative;
+    width: 106px;
+    height: 36px;
+}
+
+.option input, .option label {
+    position: absolute;
+    top: 0;
+    left: 0;
+    box-sizing: border-box;
+    width: 106px;
+    height: 36px;
+    cursor: pointer;
+}
+
+.option input {
+    appearance: none;
+    margin: 0;
+    border: 1px solid #3d453b;
+    border-radius: 4px;
+    background-color: #292e2b;
+}
+
+input:checked {
+    border-color: #bdca83;
+    background-color: #4a5437;
+}
+
+.option label {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    line-height: 18px;
+    font-weight: 700;
+}
+
+footer {
+    margin-top: 22px;
+    color: #bdc1b2;
+    font-size: 15px;
+    line-height: 22px;
+}
